@@ -267,6 +267,7 @@ JF.Renderer = class Renderer {
   render() {
     const diagram = this.store.currentDiagram;
     if (!diagram) return;
+    this.container.classList.toggle('readonly', this.store.isReadOnly());
     const theme = JF.THEMES[diagram.theme] || JF.THEMES.light;
 
     this.rebuildDefs(diagram, theme);
@@ -632,6 +633,7 @@ JF.Renderer = class Renderer {
 
   // ---- Inline Editing ----
   startInlineEditNode(nodeId) {
+    if (this.store.isReadOnly()) return;
     const node = this.store.getNode(nodeId);
     if (!node) return;
     this.commitInlineEdit();
@@ -654,6 +656,7 @@ JF.Renderer = class Renderer {
   }
 
   startInlineEditEdge(edgeId) {
+    if (this.store.isReadOnly()) return;
     const edge = this.store.getEdge(edgeId);
     if (!edge) return;
     const fn = this.store.getNode(edge.from);
@@ -853,9 +856,10 @@ JF.Renderer = class Renderer {
 
       const target = e.target;
       const worldPt = this.clientToWorld(e.clientX, e.clientY);
+      const readOnly = this.store.isReadOnly();
 
       // 1. Resize handle?
-      const handleEl = target.closest('.jf-resize-handle');
+      const handleEl = !readOnly && target.closest('.jf-resize-handle');
       if (handleEl) {
         e.stopPropagation();
         const nodeId = handleEl.getAttribute('data-node-id');
@@ -873,7 +877,7 @@ JF.Renderer = class Renderer {
       }
 
       // 2. Port connector handle?
-      const portEl = target.closest('.jf-port-hit, .jf-port-dot');
+      const portEl = !readOnly && target.closest('.jf-port-hit, .jf-port-dot');
       if (portEl) {
         e.stopPropagation();
         const nodeId = portEl.getAttribute('data-node-id');
@@ -904,6 +908,8 @@ JF.Renderer = class Renderer {
           this.store.selectNode(nodeId, false);
         }
 
+        if (readOnly) return;
+
         const selected = this.store.getSelectedNodes();
         const origPositions = new Map();
         selected.forEach(n => origPositions.set(n.id, { x: n.x, y: n.y, w: n.w, h: n.h }));
@@ -927,8 +933,19 @@ JF.Renderer = class Renderer {
         return;
       }
 
-      // 5. Empty canvas => Marquee multi-select
+      // 5. Empty canvas => Pan in read-only mode, or Marquee multi-select in edit mode
       this.store.clearSelection();
+      if (readOnly) {
+        this.dragState = {
+          kind: 'pan',
+          startClientX: e.clientX,
+          startClientY: e.clientY,
+          origTx: this.tx,
+          origTy: this.ty
+        };
+        this.container.classList.add('panning');
+        return;
+      }
       this.dragState = { kind: 'marquee', startWorld: worldPt };
       this.marquee = { x1: worldPt.x, y1: worldPt.y, x2: worldPt.x, y2: worldPt.y };
     });
@@ -1081,6 +1098,7 @@ JF.Renderer = class Renderer {
 
     // Double-click to inline edit node text or edge label
     this.svg.addEventListener('dblclick', (e) => {
+      if (this.store.isReadOnly()) return;
       const nodeEl = e.target.closest('.jf-node');
       if (nodeEl) {
         e.stopPropagation();
@@ -1141,12 +1159,14 @@ JF.Renderer = class Renderer {
 
     // Drag & Drop shapes from left palette
     this.container.addEventListener('dragover', (e) => {
+      if (this.store.isReadOnly()) return;
       if (e.dataTransfer.types.includes('application/x-jimmyflow-shape')) {
         e.preventDefault();
         e.dataTransfer.dropEffect = 'copy';
       }
     });
     this.container.addEventListener('drop', (e) => {
+      if (this.store.isReadOnly()) return;
       const shapeType = e.dataTransfer.getData('application/x-jimmyflow-shape');
       if (!shapeType) return;
       e.preventDefault();

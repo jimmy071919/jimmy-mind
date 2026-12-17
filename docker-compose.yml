@@ -1,16 +1,24 @@
 services:
   jimmyflow:
     build: .
-    container_name: jimmyflow
+    container_name: jimmyflow-server
     ports:
       - "${JIMMYFLOW_PORT:-18420}:18420"
     environment:
       HOST: "0.0.0.0"
       PORT: "18420"
-      NO_BROWSER: "1"
-      DISABLE_SHUTDOWN: "1"
+      DATA_DIR: "/app/data"
+      ALLOW_REGISTRATION: "${ALLOW_REGISTRATION:-1}"
+      ALLOW_SHUTDOWN: "0"
+      COOKIE_SECURE: "${COOKIE_SECURE:-0}"
+      SESSION_TTL_DAYS: "${SESSION_TTL_DAYS:-7}"
+      # Optional: auto-create initial admin account on first startup
+      ADMIN_USERNAME: "${ADMIN_USERNAME:-}"
+      ADMIN_PASSWORD: "${ADMIN_PASSWORD:-}"
+      ADMIN_DISPLAY_NAME: "${ADMIN_DISPLAY_NAME:-系統管理員}"
     volumes:
-      - ./diagrams:/app/diagrams
+      - ./data:/app/data
+      - ./diagrams:/app/diagrams:ro
     healthcheck:
       test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:18420/api/health', timeout=3)"]
       interval: 30s

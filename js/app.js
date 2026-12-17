@@ -11,6 +11,8 @@
   let searchIdx = 0;
   let selectedTemplate = 'blank';
   let addClickOffset = 0;
+  let fileScope = 'mine'; // 'mine' | 'shared'
+  let shareTargetId = null;
 
   let toastTimer = null;
   function showToast(msg, ms = 2400) {
@@ -28,6 +30,12 @@
   function hideAllPopups() {
     hideContextMenu();
     $('#io-menu').classList.add('hidden');
+    $('#user-menu').classList.add('hidden');
+  }
+
+  function isOverlayBlocking() {
+    return !$('#auth-overlay').classList.contains('hidden') ||
+      !$('#share-error-overlay').classList.contains('hidden');
   }
 
   // ---- Build Shape Palette ----
@@ -101,12 +109,89 @@
     }
   }
 
+  // ---- Auth UI Sync ----
+  function switchAuthTab(tab) {
+    const isReg = tab === 'register';
+    $('#auth-tab-login').classList.toggle('active', !isReg);
+    $('#auth-tab-register').classList.toggle('active', isReg);
+    $('#form-login').classList.toggle('hidden', isReg);
+    $('#form-register').classList.toggle('hidden', !isReg);
+    $('#auth-error').classList.add('hidden');
+  }
+
+  function showAuthError(msg) {
+    const el = $('#auth-error');
+    el.textContent = msg;
+    el.classList.remove('hidden');
+  }
+
+  function syncAuthUI() {
+    const isShare = store.shareMode;
+    const isAuthed = store.authenticated && store.user;
+
+    // Show or hide auth overlay
+    const needLogin = store.serverMode && !isShare && !isAuthed;
+    $('#auth-overlay').classList.toggle('hidden', !needLogin);
+    $('#share-error-overlay').classList.toggle('hidden', !store.shareError);
+
+    if (needLogin) {
+      const canReg = !store.hasUsers || store.allowRegistration;
+      $('#auth-first-setup').classList.toggle('hidden', store.hasUsers);
+      $('#auth-tab-register').classList.toggle('hidden', !canReg);
+      $('#auth-reg-closed').classList.toggle('hidden', canReg);
+      if (!store.hasUsers) {
+        switchAuthTab('register');
+        setTimeout(() => $('#reg-username').focus(), 40);
+      } else {
+        switchAuthTab('login');
+        setTimeout(() => $('#login-username').focus(), 40);
+      }
+    }
+
+    // Topbar user menu vs share login button
+    $('#user-menu-wrap').classList.toggle('hidden', !isAuthed);
+    $('#btn-share-login').classList.toggle('hidden', !(isShare && !isAuthed));
+    $('#io-import-section').classList.toggle('hidden', isShare || !isAuthed);
+
+    // Hide left sidebar in public share link mode
+    if (isShare) {
+      $('#sidebar').classList.add('collapsed');
+    }
+
+    if (isAuthed) {
+      const u = store.user;
+      const name = u.displayName || u.username;
+      $('#user-avatar').textContent = name.slice(0, 1).toUpperCase();
+      $('#user-display-label').textContent = name;
+      $('#user-menu-name').textContent = name;
+      $('#user-menu-sub').textContent = `@${u.username} · ${u.role === 'admin' ? '系統管理員' : '一般成員'}`;
+      $('#btn-open-admin').classList.toggle('hidden', u.role !== 'admin');
+    }
+  }
+
   // ---- Render File List ----
   function renderFilesList() {
+    $('#count-mine').textContent = String(store.myDiagrams.length);
+    $('#count-shared').textContent = String(store.sharedDiagrams.length);
+    $('#scope-mine').classList.toggle('active', fileScope === 'mine');
+    $('#scope-shared').classList.toggle('active', fileScope === 'shared');
+
+    const items = fileScope === 'mine' ? store.myDiagrams : store.sharedDiagrams;
     const list = $('#diagrams-list');
     list.innerHTML = '';
+
+    if (!items.length) {
+      const empty = document.createElement('div');
+      empty.className = 'empty-list-hint';
+      empty.textContent = fileScope === 'mine'
+        ? '您還沒有個人流程圖，點擊上方「＋ 新建」開始繪製。'
+        : '目前尚無其他成員分享的團隊流程圖。';
+      list.appendChild(empty);
+      return;
+    }
+
     const curId = store.currentDiagram?.id;
-    for (const item of store.diagramsList) {
+    for (const item of items) {
       const row = document.createElement('div');
       row.className = 'diagram-item' + (item.id === curId ? ' active' : '');
 
@@ -118,43 +203,235 @@
       const meta = document.createElement('div');
       meta.className = 'diagram-item-meta';
       const time = (item.updatedAt || '').replace('T', ' ').slice(5, 16);
-      meta.textContent = `${item.nodeCount || 0} 圖形 · ${item.edgeCount || 0} 連線 · ${time}`;
+      const ownerPart = item.isOwner ? '' : ` · ${item.ownerName}`;
+      meta.textContent = `${item.nodeCount || 0} 圖形 · v${item.version || 1}${ownerPart} · ${time}`;
       row.appendChild(meta);
 
-      if (store.serverMode) {
+      // Visibility & share badges
+      const badges = document.createElement('div');
+      badges.className = 'diagram-badges';
+      if (item.visibility === 'team_edit') {
+        const b = document.createElement('span');
+        b.className = 'vis-pill team_edit';
+        b.textContent = '✏️ 團隊協作';
+        badges.appendChild(b);
+      } else if (item.visibility === 'team_view') {
+        const b = document.createElement('span');
+        b.className = 'vis-pill team_view';
+        b.textContent = '👁 團隊唯讀';
+        badges.appendChild(b);
+      }
+      if (item.hasShareLink) {
+        const b = document.createElement('span');
+        b.className = 'vis-pill link';
+        b.textContent = '🌐 公開連結';
+        badges.appendChild(b);
+      }
+      if (badges.childElementCount > 0) row.appendChild(badges);
+
+      if (store.serverMode && store.authenticated) {
         const acts = document.createElement('div');
         acts.className = 'diagram-item-actions';
 
+        if (item.canManage) {
+          const shareBtn = document.createElement('button');
+          shareBtn.className = 'mini-act-btn';
+          shareBtn.title = '分享與權限設定';
+          shareBtn.textContent = '🔗';
+          shareBtn.addEventListener('click', (e) => {
+            e.stopPropagation();
+            openShareModal(item);
+          });
+          acts.appendChild(shareBtn);
+        }
+
         const dupBtn = document.createElement('button');
         dupBtn.className = 'mini-act-btn';
-        dupBtn.title = '建立複本';
+        dupBtn.title = '複製到我的空間';
         dupBtn.textContent = '❐';
         dupBtn.addEventListener('click', (e) => {
           e.stopPropagation();
-          store.duplicateDiagram(item.id).then(() => showToast('已建立流程圖複本'));
+          store.duplicateDiagram(item.id)
+            .then(() => {
+              fileScope = 'mine';
+              renderFilesList();
+              showToast('已複製到「我的空間」');
+            })
+            .catch((err) => showToast('複製失敗：' + err.message));
         });
-
-        const delBtn = document.createElement('button');
-        delBtn.className = 'mini-act-btn';
-        delBtn.title = '刪除檔案';
-        delBtn.textContent = '🗑';
-        delBtn.addEventListener('click', (e) => {
-          e.stopPropagation();
-          if (confirm(`確定要刪除「${item.title}」？\n（將刪除 ./diagrams/${item.id}.json）`)) {
-            store.deleteDiagram(item.id).then(() => showToast('已刪除流程圖'));
-          }
-        });
-
         acts.appendChild(dupBtn);
-        acts.appendChild(delBtn);
+
+        if (item.canManage) {
+          const delBtn = document.createElement('button');
+          delBtn.className = 'mini-act-btn';
+          delBtn.title = '刪除流程圖';
+          delBtn.textContent = '🗑';
+          delBtn.addEventListener('click', (e) => {
+            e.stopPropagation();
+            if (confirm(`確定要永久刪除「${item.title}」？`)) {
+              store.deleteDiagram(item.id)
+                .then(() => showToast('已刪除流程圖'))
+                .catch((err) => showToast('刪除失敗：' + err.message));
+            }
+          });
+          acts.appendChild(delBtn);
+        }
+
         row.appendChild(acts);
       }
 
       row.addEventListener('click', () => {
-        if (item.id !== curId) store.loadDiagram(item.id);
+        if (item.id !== curId) {
+          store.loadDiagram(item.id).catch((err) => showToast(err.message));
+        }
       });
       list.appendChild(row);
     }
+  }
+
+  // ---- Share Modal Controller ----
+  function updateShareModalUI(meta) {
+    $('#share-diagram-name').textContent = meta.title || store.currentDiagram?.title || '';
+    $$('input[name="share-vis"]').forEach(r => {
+      r.checked = r.value === (meta.visibility || 'private');
+    });
+    const hasLink = !!meta.hasShareLink && !!meta.shareToken;
+    $('#toggle-share-link').checked = hasLink;
+    $('#share-link-url-row').classList.toggle('hidden', !hasLink);
+    if (hasLink) {
+      const shareUrl = `${window.location.origin}/share/${meta.shareToken}`;
+      $('#share-link-input').value = shareUrl;
+    } else {
+      $('#share-link-input').value = '';
+    }
+  }
+
+  function openShareModal(itemOrMeta) {
+    const target = itemOrMeta || (store.currentMeta && Object.assign({}, store.currentMeta, { title: store.currentDiagram?.title }));
+    if (!target || !target.canManage) {
+      showToast('僅流程圖擁有者或管理員可調整分享設定');
+      return;
+    }
+    shareTargetId = target.id;
+    updateShareModalUI(target);
+    $('#modal-share').classList.remove('hidden');
+  }
+
+  // ---- Conflict Modal Controller ----
+  function openConflictModal() {
+    const c = store.conflictState;
+    if (!c) return;
+    const t = (c.updatedAt || '').replace('T', ' ');
+    $('#conflict-desc').textContent = `成員「${c.updatedByName}」已於 ${t} 將此流程圖更新至最新版本 v${c.currentVersion}，您的編輯尚未儲存。`;
+    $('#modal-conflict').classList.remove('hidden');
+  }
+
+  // ---- Admin Modal Controller ----
+  async function loadAdminPanel() {
+    try {
+      const data = await store.adminFetchUsers();
+      $('#admin-toggle-reg').checked = !!data.allowRegistration;
+      const tbody = $('#admin-users-tbody');
+      tbody.innerHTML = '';
+
+      for (const u of data.users) {
+        const tr = document.createElement('tr');
+        const isSelf = store.user && u.id === store.user.id;
+        const lastLogin = u.lastLoginAt ? u.lastLoginAt.replace('T', ' ').slice(0, 16) : '尚未登入';
+
+        const tdName = document.createElement('td');
+        tdName.innerHTML = `<strong>${escapeHtml(u.displayName)}</strong><div style="font-size:11px;color:var(--ui-muted);">@${escapeHtml(u.username)}${isSelf ? ' (您)' : ''}</div>`;
+        tr.appendChild(tdName);
+
+        const tdRole = document.createElement('td');
+        tdRole.innerHTML = `<span class="role-tag ${u.role}">${u.role === 'admin' ? '管理員' : '一般成員'}</span>`;
+        tr.appendChild(tdRole);
+
+        const tdStatus = document.createElement('td');
+        tdStatus.innerHTML = `<span class="status-tag ${u.isActive ? 'active' : 'disabled'}">${u.isActive ? '啟用中' : '已停用'}</span>`;
+        tr.appendChild(tdStatus);
+
+        const tdCount = document.createElement('td');
+        tdCount.textContent = String(u.diagramCount || 0);
+        tr.appendChild(tdCount);
+
+        const tdLogin = document.createElement('td');
+        tdLogin.textContent = lastLogin;
+        tr.appendChild(tdLogin);
+
+        const tdAct = document.createElement('td');
+        const actWrap = document.createElement('div');
+        actWrap.className = 'admin-row-actions';
+
+        const roleBtn = document.createElement('button');
+        roleBtn.type = 'button';
+        roleBtn.textContent = u.role === 'admin' ? '降為一般' : '設為管理';
+        roleBtn.addEventListener('click', async () => {
+          try {
+            await store.adminUpdateUser(u.id, { role: u.role === 'admin' ? 'user' : 'admin' });
+            showToast('已更新使用者角色');
+            await loadAdminPanel();
+          } catch (err) { showToast(err.message, 3200); }
+        });
+        actWrap.appendChild(roleBtn);
+
+        const toggleBtn = document.createElement('button');
+        toggleBtn.type = 'button';
+        toggleBtn.textContent = u.isActive ? '停用' : '啟用';
+        toggleBtn.addEventListener('click', async () => {
+          try {
+            await store.adminUpdateUser(u.id, { isActive: !u.isActive });
+            showToast(u.isActive ? '已停用帳號' : '已啟用帳號');
+            await loadAdminPanel();
+          } catch (err) { showToast(err.message, 3200); }
+        });
+        actWrap.appendChild(toggleBtn);
+
+        const resetPwBtn = document.createElement('button');
+        resetPwBtn.type = 'button';
+        resetPwBtn.textContent = '重設密碼';
+        resetPwBtn.addEventListener('click', async () => {
+          const pw = prompt(`為 @${u.username} 設定新密碼（至少 6 碼）：`);
+          if (!pw) return;
+          try {
+            await store.adminUpdateUser(u.id, { password: pw });
+            showToast(`已重設 @${u.username} 的密碼`);
+          } catch (err) { showToast(err.message, 3200); }
+        });
+        actWrap.appendChild(resetPwBtn);
+
+        if (!isSelf) {
+          const delBtn = document.createElement('button');
+          delBtn.type = 'button';
+          delBtn.className = 'danger';
+          delBtn.textContent = '刪除';
+          delBtn.addEventListener('click', async () => {
+            if (!confirm(`確定要刪除帳號 @${u.username} 及其所有個人流程圖？此動作無法復原。`)) return;
+            try {
+              await store.adminDeleteUser(u.id);
+              showToast(`已刪除帳號 @${u.username}`);
+              await loadAdminPanel();
+              await store.refreshList();
+            } catch (err) { showToast(err.message, 3200); }
+          });
+          actWrap.appendChild(delBtn);
+        }
+
+        tdAct.appendChild(actWrap);
+        tr.appendChild(tdAct);
+        tbody.appendChild(tr);
+      }
+    } catch (err) {
+      showToast(err.message, 3200);
+    }
+  }
+
+  function escapeHtml(str) {
+    return String(str || '')
+      .replace(/&/g, '&amp;')
+      .replace(/</g, '&lt;')
+      .replace(/>/g, '&gt;')
+      .replace(/"/g, '&quot;');
   }
 
   // ---- Sync Topbar & Inspector ----
@@ -162,15 +439,25 @@
     const d = store.currentDiagram;
     if (!d) return;
 
+    const readOnly = store.isReadOnly();
+    const canManage = store.canManageCurrent();
+
+    $('#app').classList.toggle('readonly-ui', readOnly);
     const titleInput = $('#diagram-title-input');
     if (document.activeElement !== titleInput) {
       titleInput.value = d.title || '';
     }
+    titleInput.disabled = readOnly;
+
+    $('#badge-readonly').classList.toggle('hidden', !readOnly);
+    $('#btn-fork-readonly').classList.toggle('hidden', !(readOnly && store.authenticated));
+    $('#btn-share').classList.toggle('hidden', !(store.serverMode && store.authenticated && canManage));
+
     $('#select-theme').value = d.theme || 'light';
     $('#select-edge-type').value = d.defaultEdgeType || 'orthogonal';
     $('#status-pill').textContent = store.statusText;
     $('#btn-toggle-snap').classList.toggle('active', !!d.snapToGrid);
-    $('#btn-shutdown').classList.toggle('hidden', !(store.serverMode && store.allowShutdown));
+    $('#btn-shutdown').classList.toggle('hidden', !(store.serverMode && store.allowShutdown && store.isAdmin()));
 
     // Sync background pattern buttons
     $$('#bg-pattern-buttons button').forEach(b => {
@@ -252,6 +539,29 @@
       d.className = 'ctx-sep';
       menu.appendChild(d);
     };
+
+    if (store.isReadOnly()) {
+      addItem('適應畫面大小', 'Ctrl+0', () => renderer.fitToScreen());
+      if (store.authenticated) {
+        addSep();
+        addItem('❐ 複製到我的個人空間', '', () => {
+          const p = store.shareMode
+            ? store.cloneSharedLinkToMySpace()
+            : store.duplicateDiagram(store.currentDiagram.id);
+          p.then(() => {
+            fileScope = 'mine';
+            renderFilesList();
+            showToast('已複製到「我的空間」，現在可以自由編輯！');
+          }).catch((err) => showToast(err.message));
+        });
+      }
+      menu.classList.remove('hidden');
+      const mw = menu.offsetWidth || 190;
+      const mh = menu.offsetHeight || 100;
+      menu.style.left = `${Math.min(window.innerWidth - mw - 10, info.clientX)}px`;
+      menu.style.top = `${Math.min(window.innerHeight - mh - 10, info.clientY)}px`;
+      return;
+    }
 
     if (info.kind === 'node') {
       const ids = Array.from(store.selectedNodeIds);
@@ -354,6 +664,261 @@
       $('#tab-shapes').classList.remove('active');
       $('#panel-files').classList.remove('hidden');
       $('#panel-shapes').classList.add('hidden');
+    });
+
+    // File scope tabs (My diagrams vs Shared)
+    $('#scope-mine').addEventListener('click', () => {
+      fileScope = 'mine';
+      renderFilesList();
+    });
+    $('#scope-shared').addEventListener('click', () => {
+      fileScope = 'shared';
+      renderFilesList();
+    });
+
+    // Read-only fork button
+    $('#btn-fork-readonly').addEventListener('click', async () => {
+      if (!store.currentDiagram) return;
+      try {
+        if (store.shareMode) {
+          await store.cloneSharedLinkToMySpace();
+        } else {
+          await store.duplicateDiagram(store.currentDiagram.id);
+        }
+        fileScope = 'mine';
+        renderFilesList();
+        showToast('已複製到「我的空間」，現在可以自由編輯！');
+      } catch (err) {
+        showToast('複製失敗：' + err.message, 3200);
+      }
+    });
+
+    // Share button
+    $('#btn-share').addEventListener('click', () => openShareModal());
+
+    // Public share login button & error back button
+    const goLoginHome = () => {
+      store.shareMode = false;
+      store.shareTokenParam = null;
+      store.shareError = null;
+      window.history.replaceState({}, '', '/');
+      syncAuthUI();
+    };
+    $('#btn-share-login').addEventListener('click', goLoginHome);
+    $('#btn-share-back-home').addEventListener('click', goLoginHome);
+
+    // Auth overlay tabs & forms
+    $('#auth-tab-login').addEventListener('click', () => switchAuthTab('login'));
+    $('#auth-tab-register').addEventListener('click', () => switchAuthTab('register'));
+
+    $('#form-login').addEventListener('submit', async (e) => {
+      e.preventDefault();
+      $('#auth-error').classList.add('hidden');
+      const btn = $('#btn-submit-login');
+      btn.disabled = true;
+      try {
+        await store.login($('#login-username').value.trim(), $('#login-password').value);
+        $('#login-password').value = '';
+        showToast(`歡迎回來，${store.user.displayName}！`);
+      } catch (err) {
+        showAuthError(err.message);
+      } finally {
+        btn.disabled = false;
+      }
+    });
+
+    $('#form-register').addEventListener('submit', async (e) => {
+      e.preventDefault();
+      $('#auth-error').classList.add('hidden');
+      const pw = $('#reg-password').value;
+      const pw2 = $('#reg-password2').value;
+      if (pw !== pw2) {
+        showAuthError('兩次輸入的密碼不一致');
+        return;
+      }
+      const btn = $('#btn-submit-register');
+      btn.disabled = true;
+      try {
+        await store.register(
+          $('#reg-username').value.trim(),
+          pw,
+          $('#reg-display').value.trim()
+        );
+        $('#reg-password').value = '';
+        $('#reg-password2').value = '';
+        showToast(`註冊成功，歡迎 ${store.user.displayName}！`);
+      } catch (err) {
+        showAuthError(err.message);
+      } finally {
+        btn.disabled = false;
+      }
+    });
+
+    // User dropdown menu
+    $('#btn-user-menu').addEventListener('click', (e) => {
+      e.stopPropagation();
+      $('#io-menu').classList.add('hidden');
+      $('#user-menu').classList.toggle('hidden');
+    });
+
+    $('#btn-logout').addEventListener('click', async () => {
+      $('#user-menu').classList.add('hidden');
+      await store.logout();
+      showToast('已登出帳號');
+    });
+
+    // Profile & Password modal
+    $('#btn-open-profile').addEventListener('click', () => {
+      $('#user-menu').classList.add('hidden');
+      if (!store.user) return;
+      $('#profile-username').value = store.user.username;
+      $('#profile-display-name').value = store.user.displayName || '';
+      $('#pw-current').value = '';
+      $('#pw-new').value = '';
+      $('#pw-confirm').value = '';
+      $('#modal-profile').classList.remove('hidden');
+    });
+
+    $('#btn-save-profile').addEventListener('click', async () => {
+      try {
+        await store.updateProfile($('#profile-display-name').value.trim());
+        showToast('已更新顯示名稱');
+      } catch (err) {
+        showToast(err.message, 3200);
+      }
+    });
+
+    $('#btn-change-password').addEventListener('click', async () => {
+      const cur = $('#pw-current').value;
+      const nw = $('#pw-new').value;
+      const cf = $('#pw-confirm').value;
+      if (nw !== cf) {
+        showToast('兩次輸入的新密碼不一致', 3000);
+        return;
+      }
+      try {
+        await store.changePassword(cur, nw);
+        $('#pw-current').value = '';
+        $('#pw-new').value = '';
+        $('#pw-confirm').value = '';
+        showToast('密碼已更新');
+      } catch (err) {
+        showToast(err.message, 3200);
+      }
+    });
+
+    // Share modal controls
+    $$('input[name="share-vis"]').forEach(radio => {
+      radio.addEventListener('change', async () => {
+        if (!shareTargetId) return;
+        try {
+          const res = await store.updateSharing(shareTargetId, { visibility: radio.value });
+          updateShareModalUI(Object.assign({ title: $('#share-diagram-name').textContent }, res));
+          showToast('已更新團隊共用權限');
+        } catch (err) {
+          showToast(err.message, 3200);
+        }
+      });
+    });
+
+    $('#toggle-share-link').addEventListener('change', async (e) => {
+      if (!shareTargetId) return;
+      try {
+        const res = await store.updateSharing(shareTargetId, { enableShareLink: e.target.checked });
+        updateShareModalUI(Object.assign({ title: $('#share-diagram-name').textContent }, res));
+        showToast(e.target.checked ? '已開啟唯讀公開連結' : '已關閉公開分享連結');
+      } catch (err) {
+        e.target.checked = !e.target.checked;
+        showToast(err.message, 3200);
+      }
+    });
+
+    $('#btn-copy-share-link').addEventListener('click', async () => {
+      const val = $('#share-link-input').value;
+      if (!val) return;
+      try {
+        await navigator.clipboard.writeText(val);
+        showToast('已複製分享連結到剪貼簿');
+      } catch (_) {
+        $('#share-link-input').select();
+        document.execCommand('copy');
+        showToast('已複製分享連結');
+      }
+    });
+
+    $('#btn-regen-share-link').addEventListener('click', async () => {
+      if (!shareTargetId) return;
+      if (!confirm('重新產生分享連結後，原本的舊連結將立即失效，確定嗎？')) return;
+      try {
+        const res = await store.updateSharing(shareTargetId, { regenerateShareLink: true });
+        updateShareModalUI(Object.assign({ title: $('#share-diagram-name').textContent }, res));
+        showToast('已產生新的分享連結');
+      } catch (err) {
+        showToast(err.message, 3200);
+      }
+    });
+
+    // Conflict resolution modal
+    $('#btn-conflict-reload').addEventListener('click', async () => {
+      $('#modal-conflict').classList.add('hidden');
+      store.dirty = false;
+      store.conflictState = null;
+      await store.loadDiagram(store.currentDiagram.id);
+      showToast('已載入伺服器最新版本');
+    });
+
+    $('#btn-conflict-copy').addEventListener('click', async () => {
+      try {
+        $('#modal-conflict').classList.add('hidden');
+        await store.saveAsCopyFromConflict();
+        fileScope = 'mine';
+        renderFilesList();
+        showToast('已另存為「我的空間」新複本');
+      } catch (err) {
+        showToast('另存失敗：' + err.message, 3200);
+      }
+    });
+
+    $('#btn-conflict-force').addEventListener('click', async () => {
+      $('#modal-conflict').classList.add('hidden');
+      const ok = await store.saveNow({ forceOverwrite: true });
+      if (ok) showToast('已強制覆寫並儲存最新版本');
+    });
+
+    // Admin modal
+    $('#btn-open-admin').addEventListener('click', async () => {
+      $('#user-menu').classList.add('hidden');
+      $('#modal-admin').classList.remove('hidden');
+      await loadAdminPanel();
+    });
+
+    $('#admin-toggle-reg').addEventListener('change', async (e) => {
+      try {
+        await store.adminSetAllowRegistration(e.target.checked);
+        showToast(e.target.checked ? '已開放公開註冊' : '已關閉公開註冊（僅管理員可開帳）');
+      } catch (err) {
+        e.target.checked = !e.target.checked;
+        showToast(err.message, 3200);
+      }
+    });
+
+    $('#admin-create-user-form').addEventListener('submit', async (e) => {
+      e.preventDefault();
+      try {
+        await store.adminCreateUser({
+          username: $('#admin-new-username').value.trim(),
+          displayName: $('#admin-new-display').value.trim(),
+          password: $('#admin-new-password').value,
+          role: $('#admin-new-role').value
+        });
+        $('#admin-new-username').value = '';
+        $('#admin-new-display').value = '';
+        $('#admin-new-password').value = '';
+        showToast('已新增使用者帳號');
+        await loadAdminPanel();
+      } catch (err) {
+        showToast(err.message, 3200);
+      }
     });
 
     // Title edit
@@ -537,6 +1102,7 @@
     // ---- Import / Export Menu ----
     $('#btn-io-menu').addEventListener('click', (e) => {
       e.stopPropagation();
+      $('#user-menu').classList.add('hidden');
       $('#io-menu').classList.toggle('hidden');
     });
     $$('#io-menu button[data-export]').forEach(btn => {
@@ -557,7 +1123,7 @@
     });
     $$('.modal-backdrop').forEach(bg => {
       bg.addEventListener('click', (e) => {
-        if (e.target === bg) bg.classList.add('hidden');
+        if (e.target === bg && bg.id !== 'modal-conflict') bg.classList.add('hidden');
       });
     });
 
@@ -577,9 +1143,15 @@
     $('#btn-confirm-new').addEventListener('click', async () => {
       const title = $('#new-diagram-title').value.trim();
       $('#modal-new').classList.add('hidden');
-      await store.createNewDiagram(selectedTemplate, title);
-      renderer.fitToScreen();
-      showToast('已建立新流程圖');
+      try {
+        await store.createNewDiagram(selectedTemplate, title);
+        fileScope = 'mine';
+        renderFilesList();
+        renderer.fitToScreen();
+        showToast('已建立新流程圖');
+      } catch (err) {
+        showToast('建立失敗：' + err.message, 3200);
+      }
     });
 
     // Import Modal
@@ -642,14 +1214,17 @@
     // Shortcuts & Shutdown
     $('#btn-shortcuts').addEventListener('click', () => $('#modal-shortcuts').classList.remove('hidden'));
     $('#btn-shutdown').addEventListener('click', async () => {
-      if (!confirm('確定要安全關閉 JimmyFlow 本機程式？')) return;
-      if (store.dirty) await store.saveNow();
-      try { await fetch('/api/shutdown', { method: 'POST' }); } catch (_) {}
-      document.body.innerHTML = '<div style="display:flex;align-items:center;justify-content:center;height:100vh;font-family:sans-serif;color:#334155;flex-direction:column;gap:8px;"><h2>JimmyFlow 已安全關閉</h2><p>所有流程圖皆已儲存於本資料夾 ./diagrams/，您現在可以關閉此分頁。</p></div>';
+      if (!confirm('確定要安全關閉 JimmyFlow Server？所有連線中的使用者將中斷。')) return;
+      if (store.dirty && !store.isReadOnly()) await store.saveNow();
+      try { await store.apiFetch('/api/shutdown', { method: 'POST' }); } catch (_) {}
+      document.body.innerHTML = '<div style="display:flex;align-items:center;justify-content:center;height:100vh;font-family:sans-serif;color:#334155;flex-direction:column;gap:8px;"><h2>JimmyFlow Server 已安全關閉</h2><p>所有資料已保存於伺服器資料目錄，您現在可以關閉此分頁。</p></div>';
     });
 
     window.addEventListener('click', (e) => {
-      if (!e.target.closest('.dropdown')) $('#io-menu').classList.add('hidden');
+      if (!e.target.closest('.dropdown')) {
+        $('#io-menu').classList.add('hidden');
+        $('#user-menu').classList.add('hidden');
+      }
       if (!e.target.closest('#context-menu')) hideContextMenu();
     });
   }
@@ -663,7 +1238,7 @@
     };
 
     window.addEventListener('keydown', (e) => {
-      if (isTyping(e.target)) return;
+      if (isOverlayBlocking() || isTyping(e.target)) return;
       const ctrl = e.ctrlKey || e.metaKey;
 
       if (e.code === 'Space' && !e.repeat) {
@@ -679,7 +1254,13 @@
         return;
       }
       if (ctrl && e.key.toLowerCase() === 'y') { e.preventDefault(); store.redo(); return; }
-      if (ctrl && e.key.toLowerCase() === 's') { e.preventDefault(); store.saveNow().then(() => showToast('已立即存檔')); return; }
+      if (ctrl && e.key.toLowerCase() === 's') {
+        e.preventDefault();
+        if (!store.isReadOnly()) {
+          store.saveNow().then((ok) => { if (ok) showToast('已立即存檔'); });
+        }
+        return;
+      }
       if (ctrl && e.key.toLowerCase() === 'f') {
         e.preventDefault();
         $('#search-bar').classList.remove('hidden');
@@ -743,7 +1324,7 @@
       }
 
       // Arrow keys nudge selected nodes
-      if (['ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight'].includes(e.key) && store.selectedNodeIds.size > 0) {
+      if (!store.isReadOnly() && ['ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight'].includes(e.key) && store.selectedNodeIds.size > 0) {
         e.preventDefault();
         const step = e.shiftKey ? 20 : 5;
         const dx = e.key === 'ArrowLeft' ? -step : (e.key === 'ArrowRight' ? step : 0);
@@ -782,6 +1363,19 @@
     bindKeyboard();
 
     store.subscribe((ev) => {
+      if (ev === 'auth') {
+        syncAuthUI();
+        return;
+      }
+      if (ev === 'shareError') {
+        $('#share-error-msg').textContent = store.shareError || '分享連結無效或已關閉';
+        syncAuthUI();
+        return;
+      }
+      if (ev === 'conflict') {
+        openConflictModal();
+        return;
+      }
       if (ev === 'list') {
         renderFilesList();
         return;
@@ -790,6 +1384,7 @@
         $('#status-pill').textContent = store.statusText;
         return;
       }
+      syncAuthUI();
       renderer.render();
       syncUI();
       if (ev === 'loaded') {
@@ -797,7 +1392,8 @@
         requestAnimationFrame(() => renderer.fitToScreen());
       } else if (ev === 'synced') {
         renderFilesList();
-        showToast('已同步外部檔案變更');
+        const info = store.lastSyncedInfo;
+        showToast(info ? `已同步 ${info.updatedByName} 的更新 (v${info.version})` : '已同步團隊最新變更');
       }
     });
 

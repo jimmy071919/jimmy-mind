@@ -214,10 +214,22 @@ JF.createTemplateDiagram = function (templateKey = 'blank', customTitle = '') {
 JF.Store = class Store {
   constructor() {
     this.serverMode = false;
+    this.multiUserMode = true;
     this.allowShutdown = false;
-    this.baseDir = '';
+    this.authenticated = false;
+    this.user = null;
+    this.allowRegistration = true;
+    this.hasUsers = false;
+
+    this.shareTokenParam = new URLSearchParams(window.location.search).get('share') || null;
+    this.shareMode = false;
+    this.shareError = null;
+
+    this.myDiagrams = [];
+    this.sharedDiagrams = [];
     this.diagramsList = [];
     this.currentDiagram = null;
+    this.currentMeta = null;
     this.selectedNodeIds = new Set();
     this.selectedEdgeId = null;
     this.undoStack = [];
@@ -228,8 +240,22 @@ JF.Store = class Store {
     this.statusText = '初始化中...';
     this.dirty = false;
     this.currentMtimeNs = null;
+    this.conflictState = null;
+    this.lastSyncedInfo = null;
     this._watchFiles = null;
     this._syncTimer = null;
+  }
+
+  isReadOnly() {
+    return Boolean(this.currentMeta && (this.currentMeta.readOnly || this.currentMeta.canEdit === false));
+  }
+
+  canManageCurrent() {
+    return Boolean(this.currentMeta && this.currentMeta.canManage);
+  }
+
+  isAdmin() {
+    return Boolean(this.user && this.user.role === 'admin');
   }
 
   subscribe(fn) {
@@ -243,47 +269,218 @@ JF.Store = class Store {
     }
   }
 
+  async apiFetch(url, options = {}) {
+    const headers = Object.assign({ 'X-Requested-With': 'JimmyFlow' }, options.headers || {});
+    const res = await fetch(url, Object.assign({ cache: 'no-store', credentials: 'same-origin' }, options, { headers }));
+    if (res.status === 401 && !this.shareMode && !url.startsWith('/api/auth/')) {
+      this.authenticated = false;
+      this.user = null;
+      this.stopLiveSync();
+      this.emit('auth');
+    }
+    return res;
+  }
+
   async init() {
     try {
-      const res = await fetch('/api/health', { cache: 'no-store' });
+      const res = await this.apiFetch('/api/health');
       if (res.ok) {
         const info = await res.json();
         this.serverMode = !!info.ok;
-        this.allowShutdown = info.allowShutdown !== false;
-        this.baseDir = info.baseDir || '';
+        this.allowShutdown = !!info.allowShutdown;
+        this.allowRegistration = info.allowRegistration !== false;
+        this.hasUsers = !!info.hasUsers;
       }
     } catch (_) {
       this.serverMode = false;
     }
 
-    if (this.serverMode) {
-      await this.refreshList();
-      if (this.diagramsList.length > 0) {
-        await this.loadDiagram(this.diagramsList[0].id);
-      } else {
-        const d = JF.createTemplateDiagram('blank', '我的第一張流程圖');
-        this.currentDiagram = d;
-        this.clearSelection();
-        await this.saveNow();
-        await this.refreshList();
-        this.emit('loaded');
-      }
-      this.startLiveSync();
-    } else {
+    if (!this.serverMode) {
       const d = JF.createTemplateDiagram('approval', '離線展示流程圖');
       this.currentDiagram = d;
-      this.clearSelection();
-      this.diagramsList = [{ id: d.id, title: d.title, nodeCount: d.nodes.length, edgeCount: d.edges.length, updatedAt: d.updatedAt }];
-      this.statusText = '純檔案模式（執行 ./start.sh 可自動存檔至 ./diagrams/）';
+      this.currentMeta = { id: d.id, version: 1, canEdit: true, canManage: true, readOnly: false, shareMode: false };
+      this.clearSelection(false);
+      this.diagramsList = [{ id: d.id, title: d.title, nodeCount: d.nodes.length, edgeCount: d.edges.length, updatedAt: d.updatedAt, isOwner: true, canEdit: true, canManage: true }];
+      this.myDiagrams = this.diagramsList;
+      this.statusText = '離線展示模式（未連線至伺服器）';
       this.emit('loaded');
+      return;
+    }
+
+    await this.checkAuth();
+
+    // Public read-only share link view
+    if (this.shareTokenParam) {
+      this.shareMode = true;
+      await this.loadSharedByToken(this.shareTokenParam);
+      return;
+    }
+
+    if (this.authenticated) {
+      await this.loadWorkspace();
+    } else {
+      this.emit('auth');
     }
   }
 
-  async refreshList() {
-    if (!this.serverMode) return;
-    const res = await fetch('/api/diagrams', { cache: 'no-store' });
+  async checkAuth() {
+    const res = await this.apiFetch('/api/auth/me');
     if (res.ok) {
       const data = await res.json();
+      this.authenticated = !!data.authenticated;
+      this.user = data.user || null;
+      this.allowRegistration = data.allowRegistration !== false;
+      this.hasUsers = !!data.hasUsers;
+    }
+  }
+
+  async login(username, password) {
+    const res = await this.apiFetch('/api/auth/login', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ username, password })
+    });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) throw new Error(data.error || '登入失敗');
+    this.authenticated = true;
+    this.user = data.user;
+    this.hasUsers = true;
+    this.shareMode = false;
+    this.shareTokenParam = null;
+    await this.loadWorkspace();
+    this.emit('auth');
+    return data.user;
+  }
+
+  async register(username, password, displayName = '') {
+    const res = await this.apiFetch('/api/auth/register', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ username, password, displayName })
+    });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) throw new Error(data.error || '註冊失敗');
+    this.authenticated = true;
+    this.user = data.user;
+    this.hasUsers = true;
+    this.shareMode = false;
+    this.shareTokenParam = null;
+    await this.loadWorkspace();
+    this.emit('auth');
+    return data.user;
+  }
+
+  async logout() {
+    if (this.dirty && this.currentDiagram && !this.isReadOnly() && this.authenticated) {
+      await this.saveNow();
+    }
+    this.stopLiveSync();
+    try {
+      await this.apiFetch('/api/auth/logout', { method: 'POST' });
+    } catch (_) {}
+    this.authenticated = false;
+    this.user = null;
+    this.currentDiagram = null;
+    this.currentMeta = null;
+    this.myDiagrams = [];
+    this.sharedDiagrams = [];
+    this.diagramsList = [];
+    this._watchFiles = null;
+    this.conflictState = null;
+    this.dirty = false;
+    await this.checkAuth();
+    this.emit('auth');
+  }
+
+  async updateProfile(displayName) {
+    const res = await this.apiFetch('/api/auth/profile', {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ displayName })
+    });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) throw new Error(data.error || '更新失敗');
+    this.user = data.user;
+    this.emit('auth');
+    await this.refreshList();
+    return data.user;
+  }
+
+  async changePassword(currentPassword, newPassword) {
+    const res = await this.apiFetch('/api/auth/password', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ currentPassword, newPassword })
+    });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) throw new Error(data.error || '變更密碼失敗');
+    return true;
+  }
+
+  async loadWorkspace() {
+    await this.refreshList();
+    const initialList = this.myDiagrams.length > 0 ? this.myDiagrams : this.diagramsList;
+    if (initialList.length > 0) {
+      await this.loadDiagram(initialList[0].id);
+    } else {
+      await this.createNewDiagram('blank', '我的第一張流程圖');
+    }
+    this.startLiveSync();
+  }
+
+  async loadSharedByToken(token) {
+    try {
+      const res = await this.apiFetch(`/api/share/${encodeURIComponent(token)}`);
+      if (!res.ok) {
+        const err = await res.json().catch(() => ({}));
+        this.shareError = err.error || '分享連結無效或已關閉';
+        this.emit('shareError');
+        return;
+      }
+      const raw = await res.json();
+      this.currentMeta = raw._meta || { readOnly: true, shareMode: true, canEdit: false, canManage: false };
+      this.currentMtimeNs = raw._mtimeNs || null;
+      delete raw._meta;
+      delete raw._mtimeNs;
+      this.currentDiagram = this.normalizeDiagram(raw);
+      this.clearSelection(false);
+      this.undoStack = [];
+      this.redoStack = [];
+      this.dirty = false;
+      this.statusText = `唯讀分享檢視 · 擁有者：${this.currentMeta.ownerName || ''} · v${this.currentMeta.version || 1}`;
+      this.emit('loaded');
+    } catch (_) {
+      this.shareError = '無法載入分享的流程圖';
+      this.emit('shareError');
+    }
+  }
+
+  async cloneSharedLinkToMySpace() {
+    if (!this.shareTokenParam || !this.authenticated) return null;
+    const res = await this.apiFetch(`/api/share/${encodeURIComponent(this.shareTokenParam)}/clone`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({})
+    });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) throw new Error(data.error || '複製失敗');
+    this.shareMode = false;
+    this.shareTokenParam = null;
+    window.history.replaceState({}, '', '/');
+    await this.refreshList();
+    await this.loadDiagram(data.id);
+    this.startLiveSync();
+    this.emit('auth');
+    return data.id;
+  }
+
+  async refreshList() {
+    if (!this.serverMode || !this.authenticated) return;
+    const res = await this.apiFetch('/api/diagrams');
+    if (res.ok) {
+      const data = await res.json();
+      this.myDiagrams = data.myDiagrams || [];
+      this.sharedDiagrams = data.sharedDiagrams || [];
       this.diagramsList = data.diagrams || [];
       this.emit('list');
     }
@@ -322,106 +519,219 @@ JF.Store = class Store {
     return d;
   }
 
+  _formatStatusLoaded(meta) {
+    if (!meta) return '已載入';
+    const ver = `v${meta.version || 1}`;
+    if (meta.readOnly) {
+      return `👁 唯讀檢視 (${ver} · 擁有者：${meta.ownerName || ''})`;
+    }
+    if (!meta.isOwner) {
+      return `👥 團隊協作 (${ver} · 最後編輯：${meta.updatedByName || ''})`;
+    }
+    return `已儲存 (${ver})`;
+  }
+
   async loadDiagram(id) {
-    if (this.dirty && this.currentDiagram && this.serverMode) {
+    if (this.dirty && this.currentDiagram && this.serverMode && !this.isReadOnly() && this.authenticated) {
       await this.saveNow();
     }
     if (!this.serverMode) return;
-    const res = await fetch(`/api/diagrams/${encodeURIComponent(id)}`, { cache: 'no-store' });
-    if (!res.ok) throw new Error('無法載入流程圖');
+    const res = await this.apiFetch(`/api/diagrams/${encodeURIComponent(id)}`);
+    if (!res.ok) {
+      const err = await res.json().catch(() => ({}));
+      throw new Error(err.error || '無法載入流程圖');
+    }
     const raw = await res.json();
-    this.currentMtimeNs = raw._mtimeNs || null;
+    this.currentMeta = raw._meta || { id, version: 1, canEdit: true, canManage: true, readOnly: false, isOwner: true };
+    this.currentMtimeNs = raw._mtimeNs || this.currentMeta.mtimeNs || null;
     delete raw._mtimeNs;
+    delete raw._meta;
     const data = this.normalizeDiagram(raw);
     this.currentDiagram = data;
+    this.conflictState = null;
     this.clearSelection(false);
     this.undoStack = [];
     this.redoStack = [];
     this.dirty = false;
-    this.statusText = `已載入 ./diagrams/${id}.json`;
+    this.statusText = this._formatStatusLoaded(this.currentMeta);
     this.emit('loaded');
   }
 
   async createNewDiagram(templateKey = 'blank', title = '') {
-    if (this.dirty && this.currentDiagram && this.serverMode) {
+    if (this.dirty && this.currentDiagram && this.serverMode && !this.isReadOnly() && this.authenticated) {
       await this.saveNow();
     }
     const d = JF.createTemplateDiagram(templateKey, title);
-    this.currentDiagram = d;
-    this.clearSelection(false);
-    this.undoStack = [];
-    this.redoStack = [];
-    if (this.serverMode) {
-      await this.saveNow();
+    d.id = 'flow_' + Date.now().toString(36) + '_' + Math.random().toString(36).slice(2, 6);
+    if (this.serverMode && this.authenticated) {
+      const res = await this.apiFetch('/api/diagrams', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(d)
+      });
+      if (!res.ok) {
+        const err = await res.json().catch(() => ({}));
+        throw new Error(err.error || '建立流程圖失敗');
+      }
+      const created = await res.json();
       await this.refreshList();
+      await this.loadDiagram(created.id);
     } else {
-      this.diagramsList.unshift({ id: d.id, title: d.title, nodeCount: d.nodes.length, edgeCount: d.edges.length, updatedAt: d.updatedAt });
+      this.currentDiagram = d;
+      this.currentMeta = { id: d.id, version: 1, canEdit: true, canManage: true, readOnly: false, isOwner: true };
+      this.clearSelection(false);
+      this.undoStack = [];
+      this.redoStack = [];
+      this.diagramsList.unshift({ id: d.id, title: d.title, nodeCount: d.nodes.length, edgeCount: d.edges.length, updatedAt: d.updatedAt, isOwner: true, canEdit: true, canManage: true });
+      this.emit('loaded');
     }
-    this.emit('loaded');
   }
 
   async importDiagramObject(diagramObj) {
-    if (this.dirty && this.currentDiagram && this.serverMode) {
+    if (this.dirty && this.currentDiagram && this.serverMode && !this.isReadOnly() && this.authenticated) {
       await this.saveNow();
     }
     const d = this.normalizeDiagram(diagramObj);
-    d.id = 'flow_' + Date.now().toString(36);
+    d.id = 'flow_' + Date.now().toString(36) + '_' + Math.random().toString(36).slice(2, 6);
     const now = new Date().toISOString().slice(0, 19);
     d.createdAt = now;
     d.updatedAt = now;
-    this.currentDiagram = d;
-    this.clearSelection(false);
-    this.undoStack = [];
-    this.redoStack = [];
-    if (this.serverMode) {
-      await this.saveNow();
+    if (this.serverMode && this.authenticated) {
+      const res = await this.apiFetch('/api/diagrams', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(d)
+      });
+      if (!res.ok) {
+        const err = await res.json().catch(() => ({}));
+        throw new Error(err.error || '匯入流程圖失敗');
+      }
+      const created = await res.json();
       await this.refreshList();
+      await this.loadDiagram(created.id);
     } else {
-      this.diagramsList.unshift({ id: d.id, title: d.title, nodeCount: d.nodes.length, edgeCount: d.edges.length, updatedAt: d.updatedAt });
+      this.currentDiagram = d;
+      this.currentMeta = { id: d.id, version: 1, canEdit: true, canManage: true, readOnly: false, isOwner: true };
+      this.clearSelection(false);
+      this.undoStack = [];
+      this.redoStack = [];
+      this.diagramsList.unshift({ id: d.id, title: d.title, nodeCount: d.nodes.length, edgeCount: d.edges.length, updatedAt: d.updatedAt, isOwner: true, canEdit: true, canManage: true });
+      this.emit('loaded');
     }
-    this.emit('loaded');
   }
 
-  async duplicateDiagram(id) {
-    if (!this.serverMode) return;
-    const res = await fetch(`/api/diagrams/${encodeURIComponent(id)}`, { cache: 'no-store' });
-    if (!res.ok) return;
-    const data = await res.json();
-    data.id = 'flow_' + Date.now().toString(36);
-    data.title = (data.title || '未命名流程圖') + ' (複本)';
-    data.createdAt = new Date().toISOString().slice(0, 19);
-    await fetch(`/api/diagrams/${encodeURIComponent(data.id)}`, {
-      method: 'PUT',
+  async duplicateDiagram(id, customTitle = '') {
+    if (!this.serverMode || !this.authenticated) return null;
+    const res = await this.apiFetch(`/api/diagrams/${encodeURIComponent(id)}/duplicate`, {
+      method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify(data)
+      body: JSON.stringify(customTitle ? { title: customTitle } : {})
     });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) throw new Error(data.error || '建立複本失敗');
     await this.refreshList();
     await this.loadDiagram(data.id);
+    return data.id;
   }
 
   async deleteDiagram(id) {
-    if (!this.serverMode) return;
-    await fetch(`/api/diagrams/${encodeURIComponent(id)}`, { method: 'DELETE' });
+    if (!this.serverMode || !this.authenticated) return;
+    const res = await this.apiFetch(`/api/diagrams/${encodeURIComponent(id)}`, { method: 'DELETE' });
+    if (!res.ok) {
+      const err = await res.json().catch(() => ({}));
+      throw new Error(err.error || '刪除失敗');
+    }
     await this.refreshList();
     if (this.currentDiagram && this.currentDiagram.id === id) {
-      if (this.diagramsList.length > 0) {
-        await this.loadDiagram(this.diagramsList[0].id);
+      const nextList = this.myDiagrams.length > 0 ? this.myDiagrams : this.diagramsList;
+      if (nextList.length > 0) {
+        await this.loadDiagram(nextList[0].id);
       } else {
         await this.createNewDiagram('blank', '未命名流程圖');
       }
     }
   }
 
+  async updateSharing(id, patch) {
+    const res = await this.apiFetch(`/api/diagrams/${encodeURIComponent(id)}/sharing`, {
+      method: 'PATCH',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(patch)
+    });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) throw new Error(data.error || '更新分享設定失敗');
+    if (this.currentMeta && this.currentMeta.id === id) {
+      this.currentMeta.visibility = data.visibility;
+      this.currentMeta.hasShareLink = data.hasShareLink;
+      this.currentMeta.shareToken = data.shareToken;
+    }
+    await this.refreshList();
+    this.emit('change');
+    return data;
+  }
+
+  // ---- Admin APIs ----
+  async adminFetchUsers() {
+    const res = await this.apiFetch('/api/admin/users');
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) throw new Error(data.error || '無法載入使用者清單');
+    this.allowRegistration = data.allowRegistration !== false;
+    return data;
+  }
+
+  async adminCreateUser(payload) {
+    const res = await this.apiFetch('/api/admin/users', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload)
+    });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) throw new Error(data.error || '建立帳號失敗');
+    return data.user;
+  }
+
+  async adminUpdateUser(userId, payload) {
+    const res = await this.apiFetch(`/api/admin/users/${encodeURIComponent(userId)}`, {
+      method: 'PATCH',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload)
+    });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) throw new Error(data.error || '更新帳號失敗');
+    return data.user;
+  }
+
+  async adminDeleteUser(userId) {
+    const res = await this.apiFetch(`/api/admin/users/${encodeURIComponent(userId)}`, {
+      method: 'DELETE'
+    });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) throw new Error(data.error || '刪除帳號失敗');
+    return true;
+  }
+
+  async adminSetAllowRegistration(allow) {
+    const res = await this.apiFetch('/api/admin/config', {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ allowRegistration: !!allow })
+    });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) throw new Error(data.error || '更新系統設定失敗');
+    this.allowRegistration = !!data.allowRegistration;
+    return this.allowRegistration;
+  }
+
   // ---- History ----
   pushHistory() {
-    if (!this.currentDiagram) return;
+    if (!this.currentDiagram || this.isReadOnly()) return;
     this.undoStack.push(JF.clone(this.currentDiagram));
     if (this.undoStack.length > 100) this.undoStack.shift();
     this.redoStack = [];
   }
 
   undo() {
-    if (this.undoStack.length === 0) return false;
+    if (this.isReadOnly() || this.undoStack.length === 0) return false;
     this.redoStack.push(JF.clone(this.currentDiagram));
     this.currentDiagram = this.undoStack.pop();
     this.pruneSelection();
@@ -431,7 +741,7 @@ JF.Store = class Store {
   }
 
   redo() {
-    if (this.redoStack.length === 0) return false;
+    if (this.isReadOnly() || this.redoStack.length === 0) return false;
     this.undoStack.push(JF.clone(this.currentDiagram));
     this.currentDiagram = this.redoStack.pop();
     this.pruneSelection();
@@ -440,61 +750,115 @@ JF.Store = class Store {
     return true;
   }
 
-  // ---- Save ----
+  // ---- Save with Optimistic Concurrency Control ----
   scheduleSave() {
+    if (this.isReadOnly()) return;
     this.dirty = true;
     if (!this.serverMode) {
-      this.statusText = '已變更（純檔案模式，請匯出保存）';
+      this.statusText = '已變更（離線模式，請匯出保存）';
       this.emit('status');
       return;
     }
     this.statusText = '儲存中...';
     this.emit('status');
     clearTimeout(this.saveTimer);
-    this.saveTimer = setTimeout(() => this.saveNow(), 450);
+    this.saveTimer = setTimeout(() => this.saveNow(), 500);
   }
 
-  async saveNow() {
+  async saveNow(opts = {}) {
     clearTimeout(this.saveTimer);
-    if (!this.currentDiagram || !this.serverMode) return;
+    if (!this.currentDiagram || !this.serverMode || !this.authenticated || this.isReadOnly()) return false;
+    const forceOverwrite = !!opts.forceOverwrite;
     try {
-      const res = await fetch(`/api/diagrams/${encodeURIComponent(this.currentDiagram.id)}`, {
+      const payload = Object.assign({}, this.currentDiagram, {
+        _expectedVersion: this.currentMeta ? this.currentMeta.version : undefined,
+        _forceOverwrite: forceOverwrite
+      });
+      const res = await this.apiFetch(`/api/diagrams/${encodeURIComponent(this.currentDiagram.id)}`, {
         method: 'PUT',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(this.currentDiagram)
+        body: JSON.stringify(payload)
       });
       if (res.ok) {
         const info = await res.json();
         this.dirty = false;
+        this.conflictState = null;
         this.currentDiagram.updatedAt = info.updatedAt;
+        if (this.currentMeta) {
+          this.currentMeta.version = info.version;
+          this.currentMeta.updatedAt = info.updatedAt;
+          this.currentMeta.updatedByName = info.updatedByName;
+        }
         if (info.mtimeNs) this.currentMtimeNs = info.mtimeNs;
-        this.statusText = `已儲存至 ${info.path}`;
+        this.statusText = this._formatStatusLoaded(this.currentMeta);
         this.emit('status');
         await this.refreshList();
-      } else {
-        this.statusText = '儲存失敗！';
-        this.emit('status');
+        return true;
       }
-    } catch (_) {
-      this.statusText = '無法連線至本機伺服器';
+      if (res.status === 409) {
+        const err = await res.json().catch(() => ({}));
+        this.conflictState = {
+          currentVersion: err.currentVersion,
+          updatedByName: err.updatedByName || '其他成員',
+          updatedAt: err.updatedAt || ''
+        };
+        this.statusText = `⚠️ 版本衝突：${this.conflictState.updatedByName} 已更新至 v${this.conflictState.currentVersion}`;
+        this.emit('status');
+        this.emit('conflict');
+        return false;
+      }
+      const err = await res.json().catch(() => ({}));
+      this.statusText = err.error || '儲存失敗！';
       this.emit('status');
+      return false;
+    } catch (_) {
+      this.statusText = '無法連線至伺服器';
+      this.emit('status');
+      return false;
     }
   }
 
-  // ---- Live Sync (reflect external MCP / file edits in open browser) ----
-  startLiveSync(intervalMs = 1500) {
-    if (!this.serverMode || this._syncTimer) return;
+  async saveAsCopyFromConflict() {
+    if (!this.currentDiagram || !this.authenticated) return null;
+    const copy = JF.clone(this.currentDiagram);
+    copy.id = 'flow_' + Date.now().toString(36) + '_' + Math.random().toString(36).slice(2, 6);
+    copy.title = (copy.title || '未命名流程圖') + ' (我的備份)';
+    const res = await this.apiFetch('/api/diagrams', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(copy)
+    });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) throw new Error(data.error || '另存複本失敗');
+    this.dirty = false;
+    this.conflictState = null;
+    await this.refreshList();
+    await this.loadDiagram(data.id);
+    return data.id;
+  }
+
+  // ---- Live Sync (reflect teammate / multi-tab edits) ----
+  startLiveSync(intervalMs = 2000) {
+    if (!this.serverMode || !this.authenticated || this._syncTimer) return;
     this._syncTimer = setInterval(() => this._pollExternalChanges(), intervalMs);
   }
 
+  stopLiveSync() {
+    if (this._syncTimer) {
+      clearInterval(this._syncTimer);
+      this._syncTimer = null;
+    }
+  }
+
   async _pollExternalChanges() {
-    if (!this.serverMode || document.hidden || this.dirty) return;
+    if (!this.serverMode || !this.authenticated || this.shareMode || document.hidden) return;
+    if (this.dirty || this.conflictState) return;
     const active = document.activeElement;
     if (active && (active.tagName === 'INPUT' || active.tagName === 'TEXTAREA' || active.isContentEditable)) {
       return;
     }
     try {
-      const res = await fetch('/api/watch', { cache: 'no-store' });
+      const res = await this.apiFetch('/api/watch');
       if (!res.ok) return;
       const { files = {} } = await res.json();
       const prev = this._watchFiles;
@@ -506,7 +870,9 @@ JF.Store = class Store {
       let listChanged = prevKeys.length !== nextKeys.length;
       if (!listChanged) {
         for (const k of nextKeys) {
-          if (prev[k] !== files[k]) {
+          const a = prev[k];
+          const b = files[k];
+          if (!a || a.mtimeNs !== b.mtimeNs || a.version !== b.version || a.visibility !== b.visibility) {
             listChanged = true;
             break;
           }
@@ -518,25 +884,35 @@ JF.Store = class Store {
 
       const cur = this.currentDiagram;
       if (!cur) return;
-      const diskMtime = files[cur.id];
-      if (diskMtime === undefined) {
-        if (this.diagramsList.length > 0) {
-          await this.loadDiagram(this.diagramsList[0].id);
+      const remote = files[cur.id];
+      if (!remote) {
+        const nextList = this.myDiagrams.length > 0 ? this.myDiagrams : this.diagramsList;
+        if (nextList.length > 0) {
+          await this.loadDiagram(nextList[0].id);
         }
         return;
       }
-      if (this.currentMtimeNs && diskMtime === this.currentMtimeNs) return;
+      if (this.currentMeta && remote.version === this.currentMeta.version && remote.mtimeNs === this.currentMtimeNs) {
+        return;
+      }
 
-      const diagRes = await fetch(`/api/diagrams/${encodeURIComponent(cur.id)}`, { cache: 'no-store' });
+      const diagRes = await this.apiFetch(`/api/diagrams/${encodeURIComponent(cur.id)}`);
       if (!diagRes.ok || this.dirty) return;
       const raw = await diagRes.json();
-      const nextMtime = raw._mtimeNs || diskMtime;
+      const nextMeta = raw._meta || this.currentMeta;
+      const nextMtime = raw._mtimeNs || remote.mtimeNs;
+      delete raw._meta;
       delete raw._mtimeNs;
-      this.pushHistory();
+      if (!this.isReadOnly()) this.pushHistory();
       this.currentDiagram = this.normalizeDiagram(raw);
+      this.currentMeta = nextMeta;
       this.currentMtimeNs = nextMtime;
       this.pruneSelection();
-      this.statusText = `已同步外部更新 ./diagrams/${cur.id}.json`;
+      this.lastSyncedInfo = {
+        updatedByName: remote.updatedByName || nextMeta?.updatedByName || '團隊成員',
+        version: remote.version || nextMeta?.version || 1
+      };
+      this.statusText = `已同步 ${this.lastSyncedInfo.updatedByName} 的更新 (v${this.lastSyncedInfo.version})`;
       this.emit('synced');
     } catch (_) {
       // Ignore transient network errors while polling
@@ -611,7 +987,7 @@ JF.Store = class Store {
 
   // ---- Diagram Meta ----
   setMeta(patch, recordHistory = true) {
-    if (!this.currentDiagram) return;
+    if (!this.currentDiagram || this.isReadOnly()) return;
     if (recordHistory) this.pushHistory();
     Object.assign(this.currentDiagram, patch);
     this.scheduleSave();
@@ -630,7 +1006,7 @@ JF.Store = class Store {
   }
 
   addNode(type = 'process', x = 200, y = 200, overrides = {}) {
-    if (!this.currentDiagram) return null;
+    if (!this.currentDiagram || this.isReadOnly()) return null;
     const shape = JF.getShape(type);
     const w = overrides.w || shape.defaultW;
     const h = overrides.h || shape.defaultH;
@@ -660,7 +1036,7 @@ JF.Store = class Store {
   }
 
   updateNodes(ids, patch, recordHistory = true) {
-    if (!this.currentDiagram || !ids.length) return;
+    if (!this.currentDiagram || !ids.length || this.isReadOnly()) return;
     if (recordHistory) this.pushHistory();
     for (const id of ids) {
       const node = this.getNode(id);
@@ -680,7 +1056,7 @@ JF.Store = class Store {
 
   // ---- Edge CRUD ----
   addEdge(fromId, fromPort, toId, toPort, overrides = {}, recordHistory = true) {
-    if (!this.currentDiagram || !fromId || !toId || fromId === toId) return null;
+    if (!this.currentDiagram || this.isReadOnly() || !fromId || !toId || fromId === toId) return null;
     if (!this.getNode(fromId) || !this.getNode(toId)) return null;
     if (recordHistory) this.pushHistory();
     const edge = {
@@ -705,7 +1081,7 @@ JF.Store = class Store {
 
   // Create a new connected node in one atomic history step (e.g., dragging a port to empty canvas)
   addConnectedNode(fromId, fromPort, type, centerX, centerY) {
-    if (!this.currentDiagram || !this.getNode(fromId)) return null;
+    if (!this.currentDiagram || this.isReadOnly() || !this.getNode(fromId)) return null;
     const shape = JF.getShape(type);
     const w = shape.defaultW;
     const h = shape.defaultH;
@@ -749,6 +1125,7 @@ JF.Store = class Store {
   }
 
   updateEdge(edgeId, patch, recordHistory = true) {
+    if (this.isReadOnly()) return;
     const edge = this.getEdge(edgeId);
     if (!edge) return;
     if (recordHistory) this.pushHistory();
@@ -765,6 +1142,7 @@ JF.Store = class Store {
   }
 
   reverseEdge(edgeId) {
+    if (this.isReadOnly()) return;
     const edge = this.getEdge(edgeId);
     if (!edge) return;
     this.pushHistory();
@@ -779,7 +1157,7 @@ JF.Store = class Store {
   }
 
   deleteSelection() {
-    if (!this.currentDiagram) return false;
+    if (!this.currentDiagram || this.isReadOnly()) return false;
     if (this.selectedEdgeId) {
       this.pushHistory();
       this.currentDiagram.edges = this.currentDiagram.edges.filter(e => e.id !== this.selectedEdgeId);
@@ -803,7 +1181,7 @@ JF.Store = class Store {
 
   // ---- Layer Order ----
   bringToFront(ids) {
-    if (!ids.length || !this.currentDiagram) return;
+    if (!ids.length || !this.currentDiagram || this.isReadOnly()) return;
     this.pushHistory();
     let maxZ = Math.max(0, ...this.currentDiagram.nodes.map(n => n.zIndex || 0));
     ids.forEach(id => {
@@ -815,7 +1193,7 @@ JF.Store = class Store {
   }
 
   sendToBack(ids) {
-    if (!ids.length || !this.currentDiagram) return;
+    if (!ids.length || !this.currentDiagram || this.isReadOnly()) return;
     this.pushHistory();
     let minZ = Math.min(0, ...this.currentDiagram.nodes.map(n => n.zIndex || 0));
     ids.forEach(id => {
@@ -837,7 +1215,7 @@ JF.Store = class Store {
   }
 
   pasteSelection(offsetX = 30, offsetY = 30) {
-    if (!this.clipboard || !this.clipboard.nodes.length || !this.currentDiagram) return false;
+    if (this.isReadOnly() || !this.clipboard || !this.clipboard.nodes.length || !this.currentDiagram) return false;
     this.pushHistory();
     const idMap = new Map();
     const newIds = [];
@@ -875,6 +1253,7 @@ JF.Store = class Store {
 
   // ---- Alignment & Distribution ----
   alignSelected(mode) {
+    if (this.isReadOnly()) return false;
     const nodes = this.getSelectedNodes();
     if (nodes.length < 2) return false;
     this.pushHistory();
@@ -899,6 +1278,7 @@ JF.Store = class Store {
   }
 
   distributeSelected(axis) {
+    if (this.isReadOnly()) return false;
     const nodes = this.getSelectedNodes();
     if (nodes.length < 3) return false;
     this.pushHistory();
@@ -933,7 +1313,7 @@ JF.Store = class Store {
   }
 
   autoLayout(direction = 'TB') {
-    if (!this.currentDiagram || !this.currentDiagram.nodes.length) return;
+    if (this.isReadOnly() || !this.currentDiagram || !this.currentDiagram.nodes.length) return;
     this.pushHistory();
     JF.Router.autoLayout(this.currentDiagram, direction);
     this.scheduleSave();

@@ -3,7 +3,7 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>JimmyFlow — 輕量本機流程圖工具</title>
+  <title>JimmyFlow Server — 多用戶流程圖協作平台</title>
   <link rel="stylesheet" href="css/style.css" />
 </head>
 <body>
@@ -12,11 +12,13 @@
     <header class="topbar">
       <div class="topbar-left">
         <button id="btn-toggle-sidebar" class="icon-btn" title="切換左側元件 / 檔案面板">☰</button>
-        <div class="brand" title="JimmyFlow 100% 本資料夾封閉儲存">
+        <div class="brand" title="JimmyFlow 多用戶流程圖伺服器">
           <span class="brand-mark"></span>
           <span class="brand-name">JimmyFlow</span>
         </div>
         <input id="diagram-title-input" class="title-input" type="text" value="載入中..." title="點擊修改流程圖名稱" />
+        <span id="badge-readonly" class="readonly-badge hidden" title="目前為唯讀檢視模式">👁 唯讀</span>
+        <button id="btn-fork-readonly" class="tool-btn small-accent hidden" type="button" title="複製到我的個人空間並進行編輯">❐ 複製到我的空間</button>
       </div>
 
       <div class="topbar-center">
@@ -56,6 +58,8 @@
       <div class="topbar-right">
         <button id="btn-search" class="icon-btn" title="搜尋節點 (Ctrl+F)">🔍</button>
 
+        <button id="btn-share" class="tool-btn hidden" type="button" title="設定團隊共用權限或產生唯讀分享連結">🔗 分享</button>
+
         <div class="dropdown">
           <button id="btn-io-menu" class="tool-btn primary" type="button">匯入 / 匯出 ▾</button>
           <div id="io-menu" class="dropdown-menu hidden">
@@ -64,15 +68,38 @@
             <button data-export="svg" type="button">📐 匯出 SVG 向量圖</button>
             <button data-export="mmd" type="button">🔀 匯出 Mermaid 語法 (.mmd)</button>
             <button data-export="json" type="button">📦 匯出 JSON 備份</button>
-            <div class="menu-sep"></div>
-            <div class="menu-section">匯入流程圖</div>
-            <button id="btn-open-import" type="button">📥 匯入 Mermaid / JSON...</button>
+            <div id="io-import-section">
+              <div class="menu-sep"></div>
+              <div class="menu-section">匯入流程圖</div>
+              <button id="btn-open-import" type="button">📥 匯入 Mermaid / JSON...</button>
+            </div>
           </div>
         </div>
 
         <button id="btn-toggle-inspector" class="tool-btn" title="顯示/隱藏右側屬性面板">屬性</button>
         <button id="btn-shortcuts" class="icon-btn" title="操作說明與快捷鍵 (?)">?</button>
-        <button id="btn-shutdown" class="icon-btn danger-hover hidden" title="安全關閉本機程式">⏻</button>
+
+        <button id="btn-share-login" class="tool-btn primary hidden" type="button">登入系統</button>
+
+        <div id="user-menu-wrap" class="dropdown hidden">
+          <button id="btn-user-menu" class="user-chip" type="button" title="帳號與系統管理">
+            <span id="user-avatar" class="user-avatar">U</span>
+            <span id="user-display-label" class="user-display-label">使用者</span>
+          </button>
+          <div id="user-menu" class="dropdown-menu hidden">
+            <div class="user-menu-header">
+              <div id="user-menu-name" class="user-menu-name"></div>
+              <div id="user-menu-sub" class="user-menu-sub"></div>
+            </div>
+            <div class="menu-sep"></div>
+            <button id="btn-open-profile" type="button">👤 個人資料與變更密碼</button>
+            <button id="btn-open-admin" class="hidden" type="button">🛡️ 使用者與系統管理</button>
+            <div class="menu-sep"></div>
+            <button id="btn-logout" class="danger-item" type="button">🚪 登出帳號</button>
+          </div>
+        </div>
+
+        <button id="btn-shutdown" class="icon-btn danger-hover hidden" title="安全關閉伺服器">⏻</button>
       </div>
     </header>
 
@@ -82,7 +109,7 @@
       <aside id="sidebar" class="sidebar">
         <div class="sidebar-tabs">
           <button id="tab-shapes" class="side-tab active" type="button">圖形元件</button>
-          <button id="tab-files" class="side-tab" type="button">本機檔案</button>
+          <button id="tab-files" class="side-tab" type="button">流程圖庫</button>
         </div>
 
         <!-- Shape Library Panel -->
@@ -94,15 +121,19 @@
         <!-- Files Panel -->
         <div id="panel-files" class="sidebar-panel hidden">
           <div class="sidebar-header">
-            <span class="sidebar-title">已儲存流程圖</span>
+            <span class="sidebar-title">雲端流程圖</span>
             <button id="btn-new-diagram" class="small-primary-btn" type="button">＋ 新建</button>
+          </div>
+          <div class="scope-tabs">
+            <button id="scope-mine" class="scope-tab active" type="button">我的空間 <span id="count-mine" class="count-badge">0</span></button>
+            <button id="scope-shared" class="scope-tab" type="button">團隊共用 <span id="count-shared" class="count-badge">0</span></button>
           </div>
           <div id="diagrams-list" class="diagrams-list"></div>
         </div>
 
         <div class="sidebar-footer">
-          <div class="local-badge">🔒 100% 封閉儲存於本資料夾</div>
-          <div class="folder-hint">./diagrams/（匯出直接瀏覽器下載）</div>
+          <div class="local-badge">☁️ 多用戶伺服器模式</div>
+          <div class="folder-hint">個人空間隔離 · 團隊共用與分享</div>
         </div>
       </aside>
 
@@ -434,6 +465,224 @@
       </div>
       <div class="modal-footer">
         <button class="tool-btn primary modal-close" type="button">開始繪製</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Auth Fullscreen Overlay -->
+  <div id="auth-overlay" class="auth-overlay hidden">
+    <div class="auth-card">
+      <div class="auth-brand">
+        <span class="brand-mark"></span>
+        <span>JimmyFlow Server</span>
+      </div>
+      <p class="auth-subtitle">多用戶流程圖設計與團隊協作平台</p>
+
+      <div id="auth-first-setup" class="auth-callout hidden">
+        🚀 <strong>首次啟動初始化</strong>：建立的第一個帳號將自動成為系統管理員，並匯入既有的本機流程圖。
+      </div>
+
+      <div id="auth-tabs" class="auth-tabs">
+        <button id="auth-tab-login" class="auth-tab active" type="button">登入帳號</button>
+        <button id="auth-tab-register" class="auth-tab" type="button">註冊新帳號</button>
+      </div>
+
+      <div id="auth-error" class="auth-error hidden"></div>
+
+      <!-- Login Form -->
+      <form id="form-login" class="auth-form">
+        <label class="insp-label">帳號</label>
+        <input id="login-username" class="insp-input" type="text" autocomplete="username" placeholder="輸入使用者帳號" required />
+        <label class="insp-label">密碼</label>
+        <input id="login-password" class="insp-input" type="password" autocomplete="current-password" placeholder="輸入密碼" required />
+        <button id="btn-submit-login" class="auth-submit-btn" type="submit">登入 JimmyFlow</button>
+      </form>
+
+      <!-- Register Form -->
+      <form id="form-register" class="auth-form hidden">
+        <label class="insp-label">帳號（2～32 碼英數字、_、-、.）</label>
+        <input id="reg-username" class="insp-input" type="text" autocomplete="username" placeholder="例如：jimmy" required />
+        <label class="insp-label">顯示名稱</label>
+        <input id="reg-display" class="insp-input" type="text" placeholder="例如：Jimmy Chen（可留空）" />
+        <label class="insp-label">密碼（至少 6 碼）</label>
+        <input id="reg-password" class="insp-input" type="password" autocomplete="new-password" placeholder="請設定密碼" required />
+        <label class="insp-label">確認密碼</label>
+        <input id="reg-password2" class="insp-input" type="password" autocomplete="new-password" placeholder="再次輸入密碼" required />
+        <button id="btn-submit-register" class="auth-submit-btn" type="submit">建立帳號並登入</button>
+      </form>
+
+      <p id="auth-reg-closed" class="auth-note hidden">目前僅開放由系統管理員建立帳號。</p>
+    </div>
+  </div>
+
+  <!-- Invalid Share Link Overlay -->
+  <div id="share-error-overlay" class="auth-overlay hidden">
+    <div class="auth-card" style="text-align:center;">
+      <div style="font-size:36px;margin-bottom:8px;">🔗</div>
+      <h3 style="margin:0 0 8px;">無法存取分享流程圖</h3>
+      <p id="share-error-msg" class="auth-subtitle" style="margin-bottom:18px;">此分享連結可能不存在或已被擁有者關閉。</p>
+      <button id="btn-share-back-home" class="auth-submit-btn" type="button">前往登入頁面</button>
+    </div>
+  </div>
+
+  <!-- Share & Collaboration Modal -->
+  <div id="modal-share" class="modal-backdrop hidden">
+    <div class="modal-card" style="max-width:490px;">
+      <div class="modal-header">
+        <h3>分享與團隊協作設定</h3>
+        <button class="icon-btn sm modal-close" type="button">✕</button>
+      </div>
+      <div class="modal-body">
+        <div id="share-diagram-name" class="share-target-name"></div>
+
+        <label class="insp-label" style="margin-top:10px;">團隊存取權限</label>
+        <div class="vis-options" id="share-vis-options">
+          <label class="vis-card">
+            <input type="radio" name="share-vis" value="private" />
+            <div>
+              <div class="vis-title">🔒 僅限本人（私人）</div>
+              <div class="vis-desc">僅您本人（與系統管理員）可檢視與編輯此流程圖</div>
+            </div>
+          </label>
+          <label class="vis-card">
+            <input type="radio" name="share-vis" value="team_view" />
+            <div>
+              <div class="vis-title">👁 團隊成員唯讀檢視</div>
+              <div class="vis-desc">所有已登入成員可在「團隊共用」檢視、匯出或複製為自己的副本</div>
+            </div>
+          </label>
+          <label class="vis-card">
+            <input type="radio" name="share-vis" value="team_edit" />
+            <div>
+              <div class="vis-title">✏️ 團隊成員共同編輯</div>
+              <div class="vis-desc">所有已登入成員皆可協作編輯，並自動啟用版本同步與衝突防覆寫</div>
+            </div>
+          </label>
+        </div>
+
+        <div class="share-link-box">
+          <div class="share-link-header">
+            <div>
+              <div class="vis-title">🌐 唯讀公開分享連結</div>
+              <div class="vis-desc">開啟後，任何人（無需登入）皆可透過連結唯讀檢視與匯出此圖</div>
+            </div>
+            <label class="switch">
+              <input id="toggle-share-link" type="checkbox" />
+              <span class="slider"></span>
+            </label>
+          </div>
+          <div id="share-link-url-row" class="share-url-row hidden">
+            <input id="share-link-input" class="insp-input" type="text" readonly />
+            <button id="btn-copy-share-link" class="tool-btn primary" type="button">複製</button>
+            <button id="btn-regen-share-link" class="tool-btn" type="button" title="重新產生連結（舊連結將失效）">重設</button>
+          </div>
+        </div>
+      </div>
+      <div class="modal-footer">
+        <button class="tool-btn primary modal-close" type="button">完成</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Version Conflict Modal -->
+  <div id="modal-conflict" class="modal-backdrop hidden">
+    <div class="modal-card" style="max-width:470px;">
+      <div class="modal-header">
+        <h3>⚠️ 偵測到多人編輯版本衝突</h3>
+      </div>
+      <div class="modal-body">
+        <p id="conflict-desc" class="modal-desc" style="color:var(--ui-text);"></p>
+        <p class="modal-desc">為避免直接覆蓋團隊成員的心血，請選擇要如何處理您的未存修改：</p>
+      </div>
+      <div class="modal-footer" style="flex-wrap:wrap;gap:8px;">
+        <button id="btn-conflict-reload" class="tool-btn" type="button">放棄本地修改，載入最新版</button>
+        <button id="btn-conflict-copy" class="tool-btn primary" type="button">另存為我的新複本</button>
+        <button id="btn-conflict-force" class="tool-btn danger-hover" type="button">強制覆寫伺服器</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Profile & Change Password Modal -->
+  <div id="modal-profile" class="modal-backdrop hidden">
+    <div class="modal-card" style="max-width:440px;">
+      <div class="modal-header">
+        <h3>個人資料與帳號安全</h3>
+        <button class="icon-btn sm modal-close" type="button">✕</button>
+      </div>
+      <div class="modal-body">
+        <label class="insp-label">帳號</label>
+        <input id="profile-username" class="insp-input" type="text" disabled />
+
+        <label class="insp-label" style="margin-top:10px;">顯示名稱</label>
+        <div class="font-row">
+          <input id="profile-display-name" class="insp-input" type="text" />
+          <button id="btn-save-profile" class="tool-btn primary" type="button">儲存名稱</button>
+        </div>
+
+        <div class="menu-sep" style="margin:16px 0;"></div>
+
+        <label class="insp-label">變更密碼</label>
+        <div style="display:flex;flex-direction:column;gap:8px;margin-top:4px;">
+          <input id="pw-current" class="insp-input" type="password" placeholder="目前密碼" />
+          <input id="pw-new" class="insp-input" type="password" placeholder="新密碼（至少 6 碼）" />
+          <input id="pw-confirm" class="insp-input" type="password" placeholder="再次輸入新密碼" />
+          <button id="btn-change-password" class="tool-btn" type="button">更新密碼</button>
+        </div>
+      </div>
+      <div class="modal-footer">
+        <button class="tool-btn modal-close" type="button">關閉</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Admin Management Modal -->
+  <div id="modal-admin" class="modal-backdrop hidden">
+    <div class="modal-card" style="max-width:760px;">
+      <div class="modal-header">
+        <h3>🛡️ 使用者與系統管理</h3>
+        <button class="icon-btn sm modal-close" type="button">✕</button>
+      </div>
+      <div class="modal-body">
+        <div class="admin-setting-bar">
+          <div>
+            <div class="vis-title">開放公開註冊新帳號</div>
+            <div class="vis-desc">關閉後，一般訪客無法自行註冊，僅能由管理員於此面板建立帳號</div>
+          </div>
+          <label class="switch">
+            <input id="admin-toggle-reg" type="checkbox" />
+            <span class="slider"></span>
+          </label>
+        </div>
+
+        <form id="admin-create-user-form" class="admin-create-bar">
+          <input id="admin-new-username" class="insp-input" type="text" placeholder="新帳號" required />
+          <input id="admin-new-display" class="insp-input" type="text" placeholder="顯示名稱" />
+          <input id="admin-new-password" class="insp-input" type="password" placeholder="初始密碼 (≥6碼)" required />
+          <select id="admin-new-role" class="insp-select" style="width:110px;">
+            <option value="user">一般用戶</option>
+            <option value="admin">管理員</option>
+          </select>
+          <button class="tool-btn primary" type="submit">＋ 新增</button>
+        </form>
+
+        <div class="admin-table-wrap">
+          <table class="admin-table">
+            <thead>
+              <tr>
+                <th>帳號 / 名稱</th>
+                <th>角色</th>
+                <th>狀態</th>
+                <th>圖表數</th>
+                <th>最後登入</th>
+                <th>操作</th>
+              </tr>
+            </thead>
+            <tbody id="admin-users-tbody"></tbody>
+          </table>
+        </div>
+      </div>
+      <div class="modal-footer">
+        <button class="tool-btn modal-close" type="button">關閉</button>
       </div>
     </div>
   </div>

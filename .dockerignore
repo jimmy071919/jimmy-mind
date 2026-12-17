@@ -3,6 +3,7 @@
 __pycache__
 *.py[cod]
 .uv-cache
+data
 diagrams
 exports
 settings.json

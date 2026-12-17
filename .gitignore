@@ -7,6 +7,9 @@ __pycache__/
 Thumbs.db
 settings.json
 
+# Multi-user server runtime data (SQLite DB & per-user diagrams)
+data/
+
 # User runtime diagrams & exports (default welcome diagram is auto-generated on first launch)
 diagrams/*.json
 diagrams/.*.tmp
