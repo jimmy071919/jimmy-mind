@@ -1,0 +1,15 @@
+.git
+.gitignore
+__pycache__
+*.py[cod]
+.uv-cache
+diagrams
+exports
+settings.json
+README.md
+docker-compose.yml
+Dockerfile
+.dockerignore
+mcp_config.example.json
+start.sh
+start_mcp.sh

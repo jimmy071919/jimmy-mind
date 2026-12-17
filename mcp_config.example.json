@@ -1,0 +1,8 @@
+{
+  "mcpServers": {
+    "jimmy-flow": {
+      "command": "/path/to/jimmy-mind/start_mcp.sh",
+      "args": []
+    }
+  }
+}

@@ -1,0 +1,15 @@
+__pycache__/
+*.py[cod]
+*$py.class
+.uv-cache/
+.env
+.DS_Store
+Thumbs.db
+settings.json
+
+# User runtime diagrams & exports (default welcome diagram is auto-generated on first launch)
+diagrams/*.json
+diagrams/.*.tmp
+exports/*
+!diagrams/.gitkeep
+!exports/.gitkeep

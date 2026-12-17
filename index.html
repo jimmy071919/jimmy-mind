@@ -1,0 +1,451 @@
+<!DOCTYPE html>
+<html lang="zh-Hant">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>JimmyFlow — 輕量本機流程圖工具</title>
+  <link rel="stylesheet" href="css/style.css" />
+</head>
+<body>
+  <div id="app" class="app-shell">
+    <!-- Top Toolbar -->
+    <header class="topbar">
+      <div class="topbar-left">
+        <button id="btn-toggle-sidebar" class="icon-btn" title="切換左側元件 / 檔案面板">☰</button>
+        <div class="brand" title="JimmyFlow 100% 本資料夾封閉儲存">
+          <span class="brand-mark"></span>
+          <span class="brand-name">JimmyFlow</span>
+        </div>
+        <input id="diagram-title-input" class="title-input" type="text" value="載入中..." title="點擊修改流程圖名稱" />
+      </div>
+
+      <div class="topbar-center">
+        <div class="segmented" role="tablist">
+          <button id="btn-tool-select" class="seg-btn active" type="button" title="選取 / 框選工具 (V)">↖ 選取</button>
+          <button id="btn-tool-pan" class="seg-btn" type="button" title="平移畫布工具 (H 或按住空白鍵)">✋ 平移</button>
+        </div>
+
+        <div class="divider"></div>
+
+        <button id="btn-undo" class="icon-btn" title="復原 (Ctrl+Z)">↶</button>
+        <button id="btn-redo" class="icon-btn" title="重做 (Ctrl+Y)">↷</button>
+        <button id="btn-duplicate" class="tool-btn" title="複製選取項目 (Ctrl+D)">複製</button>
+        <button id="btn-delete" class="tool-btn danger-hover" title="刪除選取項目 (Delete)">刪除</button>
+
+        <div class="divider"></div>
+
+        <button id="btn-layout-tb" class="tool-btn" title="自動由上而下整齊排版">↓ 縱向排版</button>
+        <button id="btn-layout-lr" class="tool-btn" title="自動由左而右整齊排版">→ 橫向排版</button>
+
+        <div class="divider"></div>
+
+        <select id="select-edge-type" class="tool-select" title="預設連線風格">
+          <option value="orthogonal">直角折線</option>
+          <option value="bezier">平滑曲線</option>
+          <option value="straight">簡潔直線</option>
+        </select>
+
+        <select id="select-theme" class="tool-select" title="切換畫布主題">
+          <option value="light">清爽簡約</option>
+          <option value="dark">深夜專注</option>
+          <option value="paper">溫暖紙張</option>
+          <option value="blueprint">工程藍圖</option>
+        </select>
+      </div>
+
+      <div class="topbar-right">
+        <button id="btn-search" class="icon-btn" title="搜尋節點 (Ctrl+F)">🔍</button>
+
+        <div class="dropdown">
+          <button id="btn-io-menu" class="tool-btn primary" type="button">匯入 / 匯出 ▾</button>
+          <div id="io-menu" class="dropdown-menu hidden">
+            <div class="menu-section">匯出並透過瀏覽器下載</div>
+            <button data-export="png" type="button">🖼️ 匯出 PNG 高清圖片</button>
+            <button data-export="svg" type="button">📐 匯出 SVG 向量圖</button>
+            <button data-export="mmd" type="button">🔀 匯出 Mermaid 語法 (.mmd)</button>
+            <button data-export="json" type="button">📦 匯出 JSON 備份</button>
+            <div class="menu-sep"></div>
+            <div class="menu-section">匯入流程圖</div>
+            <button id="btn-open-import" type="button">📥 匯入 Mermaid / JSON...</button>
+          </div>
+        </div>
+
+        <button id="btn-toggle-inspector" class="tool-btn" title="顯示/隱藏右側屬性面板">屬性</button>
+        <button id="btn-shortcuts" class="icon-btn" title="操作說明與快捷鍵 (?)">?</button>
+        <button id="btn-shutdown" class="icon-btn danger-hover hidden" title="安全關閉本機程式">⏻</button>
+      </div>
+    </header>
+
+    <!-- Main Workspace -->
+    <div class="workspace-body">
+      <!-- Left Sidebar: Shapes Palette & Local Files -->
+      <aside id="sidebar" class="sidebar">
+        <div class="sidebar-tabs">
+          <button id="tab-shapes" class="side-tab active" type="button">圖形元件</button>
+          <button id="tab-files" class="side-tab" type="button">本機檔案</button>
+        </div>
+
+        <!-- Shape Library Panel -->
+        <div id="panel-shapes" class="sidebar-panel">
+          <div class="palette-tip">拖曳至畫布，或點擊直接新增</div>
+          <div id="shape-palette" class="shape-palette"></div>
+        </div>
+
+        <!-- Files Panel -->
+        <div id="panel-files" class="sidebar-panel hidden">
+          <div class="sidebar-header">
+            <span class="sidebar-title">已儲存流程圖</span>
+            <button id="btn-new-diagram" class="small-primary-btn" type="button">＋ 新建</button>
+          </div>
+          <div id="diagrams-list" class="diagrams-list"></div>
+        </div>
+
+        <div class="sidebar-footer">
+          <div class="local-badge">🔒 100% 封閉儲存於本資料夾</div>
+          <div class="folder-hint">./diagrams/（匯出直接瀏覽器下載）</div>
+        </div>
+      </aside>
+
+      <!-- Center Canvas Stage -->
+      <main class="stage">
+        <!-- Floating Search Bar -->
+        <div id="search-bar" class="search-bar hidden">
+          <input id="search-input" type="text" placeholder="搜尋節點文字或備註..." />
+          <span id="search-count" class="search-count">0/0</span>
+          <button id="btn-search-prev" class="icon-btn sm" title="上一個">↑</button>
+          <button id="btn-search-next" class="icon-btn sm" title="下一個">↓</button>
+          <button id="btn-search-close" class="icon-btn sm" title="關閉 (Esc)">✕</button>
+        </div>
+
+        <!-- Flowchart Canvas -->
+        <div id="canvas-container" class="canvas-container"></div>
+
+        <!-- Bottom-Left Save Status Pill -->
+        <div id="status-pill" class="status-pill">載入中...</div>
+
+        <!-- Bottom-Center Floating View Controls -->
+        <div class="canvas-controls">
+          <button id="btn-toggle-snap" class="ctrl-btn active" title="開關網格吸附">⊞ 吸附</button>
+          <div class="ctrl-sep"></div>
+          <button id="btn-zoom-out" class="ctrl-btn" title="縮小">−</button>
+          <button id="btn-zoom-reset" class="ctrl-btn zoom-label" title="重設為 100%">100%</button>
+          <button id="btn-zoom-in" class="ctrl-btn" title="放大">+</button>
+          <div class="ctrl-sep"></div>
+          <button id="btn-fit" class="ctrl-btn" title="適應視窗大小 (Ctrl+0)">適應畫面</button>
+        </div>
+      </main>
+
+      <!-- Right Context-Aware Inspector -->
+      <aside id="inspector" class="inspector">
+        <div class="inspector-header">
+          <span id="inspector-title">畫布設定</span>
+        </div>
+
+        <!-- Node Inspector -->
+        <div id="insp-node" class="inspector-body hidden">
+          <div id="insp-align-section" class="insp-group hidden">
+            <label class="insp-label">多選對齊與均分</label>
+            <div class="align-grid">
+              <button data-align="left" type="button" title="靠左對齊">⫷ 左</button>
+              <button data-align="centerH" type="button" title="水平置中">⫶ 中</button>
+              <button data-align="right" type="button" title="靠右對齊">⫸ 右</button>
+              <button data-align="top" type="button" title="靠上對齊">⊤ 上</button>
+              <button data-align="centerV" type="button" title="垂直置中">⊟ 垂中</button>
+              <button data-align="bottom" type="button" title="靠下對齊">⊥ 下</button>
+              <button data-dist="h" type="button" title="水平等距分布（需選 3 個以上）">↔ 水平均分</button>
+              <button data-dist="v" type="button" title="垂直等距分布（需選 3 個以上）">↕ 垂直均分</button>
+            </div>
+          </div>
+
+          <div class="insp-group">
+            <label class="insp-label">節點圖形</label>
+            <select id="insp-node-type" class="insp-select"></select>
+          </div>
+
+          <div class="insp-group">
+            <label class="insp-label">尺寸與圖層</label>
+            <div class="dim-row">
+              <label class="dim-field"><span>W</span><input id="insp-w" type="number" min="48" max="1200" step="10" /></label>
+              <label class="dim-field"><span>H</span><input id="insp-h" type="number" min="34" max="1200" step="10" /></label>
+              <button id="btn-front" class="mini-chip" type="button" title="移至最上層">置頂</button>
+              <button id="btn-back" class="mini-chip" type="button" title="移至最下層">置底</button>
+            </div>
+          </div>
+
+          <div class="insp-group">
+            <label class="insp-label">字體樣式</label>
+            <div class="font-row">
+              <select id="insp-font-size" class="insp-select">
+                <option value="">預設 (14px)</option>
+                <option value="12">12 px</option>
+                <option value="13">13 px</option>
+                <option value="14">14 px</option>
+                <option value="16">16 px</option>
+                <option value="18">18 px</option>
+                <option value="22">22 px</option>
+              </select>
+              <button id="insp-bold" class="toggle-chip" type="button" title="粗體"><b>B</b></button>
+              <button id="insp-italic" class="toggle-chip" type="button" title="斜體"><i>I</i></button>
+            </div>
+          </div>
+
+          <div class="insp-group">
+            <label class="insp-label">填充底色</label>
+            <div id="swatch-fill" class="swatch-grid"></div>
+          </div>
+
+          <div class="insp-group">
+            <label class="insp-label">邊框顏色與樣式</label>
+            <div id="swatch-stroke" class="swatch-grid"></div>
+            <div class="font-row" style="margin-top:4px;">
+              <select id="insp-stroke-dash" class="insp-select">
+                <option value="solid">實線邊框</option>
+                <option value="dashed">虛線邊框</option>
+                <option value="dotted">點線邊框</option>
+              </select>
+              <select id="insp-stroke-width" class="insp-select" style="width:92px;">
+                <option value="1">1 px</option>
+                <option value="1.8">標準</option>
+                <option value="2.5">2.5 px</option>
+                <option value="3.5">3.5 px</option>
+              </select>
+            </div>
+          </div>
+
+          <div class="insp-group">
+            <label class="insp-label">文字顏色</label>
+            <div id="swatch-text" class="swatch-grid"></div>
+          </div>
+
+          <div class="insp-group">
+            <label class="insp-label">備註說明（懸停顯示）</label>
+            <textarea id="insp-note" class="insp-textarea" rows="3" placeholder="輸入此步驟的詳細說明..."></textarea>
+          </div>
+
+          <div class="insp-group">
+            <button id="btn-reset-node-style" class="full-btn" type="button">重設節點樣式</button>
+          </div>
+        </div>
+
+        <!-- Edge Inspector -->
+        <div id="insp-edge" class="inspector-body hidden">
+          <div class="insp-group">
+            <label class="insp-label">連線分支標籤</label>
+            <input id="insp-edge-label" class="insp-input" type="text" placeholder="例如：是 / 否 / 審核通過" />
+            <div class="quick-labels" id="quick-edge-labels">
+              <button data-lbl="是" type="button">是</button>
+              <button data-lbl="否" type="button">否</button>
+              <button data-lbl="通過" type="button">通過</button>
+              <button data-lbl="退回" type="button">退回</button>
+              <button data-lbl="" type="button">清除</button>
+            </div>
+          </div>
+
+          <div class="insp-group">
+            <label class="insp-label">連線類型</label>
+            <div class="btn-grid-3" id="insp-edge-type-btns">
+              <button data-etype="orthogonal" type="button">直角折線</button>
+              <button data-etype="bezier" type="button">平滑曲線</button>
+              <button data-etype="straight" type="button">直線</button>
+            </div>
+          </div>
+
+          <div class="insp-group">
+            <label class="insp-label">線條樣式與粗細</label>
+            <div class="font-row">
+              <select id="insp-edge-dash" class="insp-select">
+                <option value="solid">實線</option>
+                <option value="dashed">虛線</option>
+              </select>
+              <select id="insp-edge-width" class="insp-select" style="width:92px;">
+                <option value="1.5">細 (1.5)</option>
+                <option value="2">標準 (2)</option>
+                <option value="3">粗 (3)</option>
+                <option value="4">極粗 (4)</option>
+              </select>
+            </div>
+          </div>
+
+          <div class="insp-group">
+            <label class="insp-label">箭頭方向</label>
+            <div class="btn-grid-3" id="insp-edge-arrow-btns">
+              <button data-arrow="single" type="button">單向 →</button>
+              <button data-arrow="both" type="button">雙向 ↔</button>
+              <button data-arrow="none" type="button">無箭頭 —</button>
+            </div>
+            <button id="btn-reverse-edge" class="full-btn" type="button" style="margin-top:4px;">⇄ 反轉連線起訖方向</button>
+          </div>
+
+          <div class="insp-group">
+            <label class="insp-label">連接埠位置</label>
+            <div class="font-row">
+              <select id="insp-edge-from-port" class="insp-select" title="起點連接埠">
+                <option value="auto">起點：自動</option>
+                <option value="top">起點：上</option>
+                <option value="right">起點：右</option>
+                <option value="bottom">起點：下</option>
+                <option value="left">起點：左</option>
+              </select>
+              <select id="insp-edge-to-port" class="insp-select" title="終點連接埠">
+                <option value="auto">終點：自動</option>
+                <option value="top">終點：上</option>
+                <option value="right">終點：右</option>
+                <option value="bottom">終點：下</option>
+                <option value="left">終點：左</option>
+              </select>
+            </div>
+          </div>
+
+          <div class="insp-group">
+            <label class="insp-label">連線顏色</label>
+            <div id="swatch-edge-color" class="swatch-grid"></div>
+          </div>
+
+          <div class="insp-group">
+            <button id="btn-delete-edge" class="full-btn danger-hover" type="button">刪除此連線</button>
+          </div>
+        </div>
+
+        <!-- Canvas Inspector (Default when nothing selected) -->
+        <div id="insp-canvas" class="inspector-body">
+          <div class="insp-group">
+            <label class="insp-label">背景紋理</label>
+            <div class="btn-grid-3" id="bg-pattern-buttons">
+              <button data-bg="grid" type="button">網格</button>
+              <button data-bg="dots" type="button">點陣</button>
+              <button data-bg="plain" type="button">純色</button>
+            </div>
+          </div>
+
+          <div class="insp-group">
+            <label class="insp-label">一鍵自動排版</label>
+            <div class="btn-grid-2">
+              <button id="insp-layout-tb" class="full-btn" type="button">↓ 由上而下</button>
+              <button id="insp-layout-lr" class="full-btn" type="button">→ 由左而右</button>
+            </div>
+          </div>
+
+          <div class="insp-group">
+            <label class="insp-label">流程圖小技巧</label>
+            <ul class="shortcut-mini">
+              <li><b>拖曳連線</b>：懸停節點四邊圓點拖到目標節點</li>
+              <li><b>快速延伸</b>：從圓點拖到空白處自動建立下一步</li>
+              <li><b>編輯標籤</b>：雙擊任意節點或連線文字</li>
+              <li><b>快速新增</b>：雙擊畫布空白處新增處理步驟</li>
+              <li><kbd>Space</kbd> + 拖曳 平移畫布</li>
+              <li><kbd>框選</kbd> 拖曳空白處可多選對齊</li>
+              <li><kbd>Ctrl+Z / Y</kbd> 復原 / 重做</li>
+              <li><kbd>Ctrl+C / V / D</kbd> 複製 / 貼上 / 重製</li>
+            </ul>
+          </div>
+        </div>
+      </aside>
+    </div>
+  </div>
+
+  <!-- Context Menu -->
+  <div id="context-menu" class="context-menu hidden"></div>
+
+  <!-- New Diagram Template Modal -->
+  <div id="modal-new" class="modal-backdrop hidden">
+    <div class="modal-card">
+      <div class="modal-header">
+        <h3>新建流程圖</h3>
+        <button class="icon-btn sm modal-close" type="button">✕</button>
+      </div>
+      <div class="modal-body">
+        <label class="insp-label">流程圖名稱</label>
+        <input id="new-diagram-title" class="insp-input" type="text" placeholder="輸入名稱（可留空使用預設）" />
+        <label class="insp-label" style="margin-top:14px;">選擇範本</label>
+        <div class="template-grid">
+          <button class="tpl-card selected" data-tpl="blank" type="button">
+            <div class="tpl-icon">🔀</div>
+            <div class="tpl-name">基本流程圖</div>
+            <div class="tpl-desc">開始 → 步驟 → 判斷 → 結束</div>
+          </button>
+          <button class="tpl-card" data-tpl="approval" type="button">
+            <div class="tpl-icon">✅</div>
+            <div class="tpl-name">審批簽核流程</div>
+            <div class="tpl-desc">申請、初審退回迴圈與歸檔</div>
+          </button>
+          <button class="tpl-card" data-tpl="sdlc" type="button">
+            <div class="tpl-icon">🚀</div>
+            <div class="tpl-name">軟體開發發布</div>
+            <div class="tpl-desc">需求、開發、測試與修復迴圈</div>
+          </button>
+          <button class="tpl-card" data-tpl="order" type="button">
+            <div class="tpl-icon">🛒</div>
+            <div class="tpl-name">電商訂單處理</div>
+            <div class="tpl-desc">付款驗證、庫存檢查與出貨</div>
+          </button>
+          <button class="tpl-card" data-tpl="swimlane" type="button">
+            <div class="tpl-icon">🏊</div>
+            <div class="tpl-name">跨部門泳道圖</div>
+            <div class="tpl-desc">客戶、客服、技術三軌協作</div>
+          </button>
+        </div>
+      </div>
+      <div class="modal-footer">
+        <button class="tool-btn modal-close" type="button">取消</button>
+        <button id="btn-confirm-new" class="tool-btn primary" type="button">建立流程圖</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Import Modal -->
+  <div id="modal-import" class="modal-backdrop hidden">
+    <div class="modal-card">
+      <div class="modal-header">
+        <h3>匯入 Mermaid 流程圖 / JSON</h3>
+        <button class="icon-btn sm modal-close" type="button">✕</button>
+      </div>
+      <div class="modal-body">
+        <p class="modal-desc">可選擇本機 <code>.mmd</code> / <code>.md</code> / <code>.json</code> 檔案，或直接貼上 Mermaid 流程圖語法自動排版建立。</p>
+        <input id="import-file-input" type="file" accept=".mmd,.md,.txt,.json" style="margin-bottom:10px;" />
+        <textarea id="import-text" class="insp-textarea" rows="8" placeholder="flowchart TD&#10;  A([開始]) --> B[輸入表單]&#10;  B --> C{驗證通過?}&#10;  C -->|是| D[(寫入資料庫)]&#10;  C -->|否| B&#10;  D --> E([完成])"></textarea>
+      </div>
+      <div class="modal-footer">
+        <button class="tool-btn modal-close" type="button">取消</button>
+        <button id="btn-confirm-import" class="tool-btn primary" type="button">匯入為新流程圖</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Shortcuts Modal -->
+  <div id="modal-shortcuts" class="modal-backdrop hidden">
+    <div class="modal-card" style="max-width:480px;">
+      <div class="modal-header">
+        <h3>JimmyFlow 操作說明與快捷鍵</h3>
+        <button class="icon-btn sm modal-close" type="button">✕</button>
+      </div>
+      <div class="modal-body">
+        <ul class="shortcut-mini big">
+          <li><kbd>拖曳元件</kbd> 從左側面板拖曳任意標準流程圖形至畫布</li>
+          <li><kbd>拉出連線</kbd> 懸停節點四邊藍色圓點並拖曳至另一節點（拖至空白處直接建立下一步）</li>
+          <li><kbd>雙擊</kbd> 編輯節點文字、連線分支標籤；雙擊空白處新增步驟</li>
+          <li><kbd>V</kbd> / <kbd>H</kbd> 切換選取框選模式 / 平移手掌模式</li>
+          <li><kbd>Space</kbd> 按住並拖曳可臨時平移畫布；<kbd>滾輪</kbd> 縮放</li>
+          <li><kbd>Shift+點選</kbd> 或 <kbd>拖曳空白處</kbd> 多選節點以批次移動或對齊</li>
+          <li><kbd>Delete</kbd> / <kbd>Backspace</kbd> 刪除選取節點或連線</li>
+          <li><kbd>Ctrl+Z</kbd> / <kbd>Ctrl+Y</kbd> 復原 / 重做（最多 100 步）</li>
+          <li><kbd>Ctrl+C</kbd> / <kbd>Ctrl+V</kbd> / <kbd>Ctrl+D</kbd> 複製 / 貼上 / 快速重製</li>
+          <li><kbd>Ctrl+A</kbd> 全選節點；<kbd>Ctrl+F</kbd> 搜尋；<kbd>Ctrl+0</kbd> 適應畫面；<kbd>Ctrl+S</kbd> 存檔</li>
+        </ul>
+      </div>
+      <div class="modal-footer">
+        <button class="tool-btn primary modal-close" type="button">開始繪製</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Toast -->
+  <div id="toast" class="toast hidden"></div>
+
+  <script src="js/shapes.js"></script>
+  <script src="js/router.js"></script>
+  <script src="js/store.js"></script>
+  <script src="js/renderer.js"></script>
+  <script src="js/exporter.js"></script>
+  <script src="js/app.js"></script>
+</body>
+</html>

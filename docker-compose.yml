@@ -1,0 +1,20 @@
+services:
+  jimmyflow:
+    build: .
+    container_name: jimmyflow
+    ports:
+      - "${JIMMYFLOW_PORT:-18420}:18420"
+    environment:
+      HOST: "0.0.0.0"
+      PORT: "18420"
+      NO_BROWSER: "1"
+      DISABLE_SHUTDOWN: "1"
+    volumes:
+      - ./diagrams:/app/diagrams
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:18420/api/health', timeout=3)"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 5s
+    restart: unless-stopped

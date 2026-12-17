@@ -1,0 +1,10 @@
+[project]
+name = "jimmy-flow"
+version = "1.0.0"
+description = "Lightweight, zero-dependency, folder-contained flowchart editor"
+requires-python = ">=3.10"
+dependencies = []
+
+[tool.uv]
+package = false
+cache-dir = ".uv-cache"
